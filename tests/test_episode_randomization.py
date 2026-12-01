@@ -43,6 +43,7 @@ def test_four_layers_reproduce_and_independent_streams():
 
 
 def test_real_mujoco_applies_physics_and_noise_preserves_truth_and_restore(tmp_path):
+    pytest.importorskip("mujoco")
     path = tmp_path / "scene.json"
     path.write_text(json.dumps(scene()), encoding="utf-8")
     env = SceneFactoryEnv(path, MujocoBackend(frame_skip=1))
@@ -62,7 +63,7 @@ def test_real_mujoco_applies_physics_and_noise_preserves_truth_and_restore(tmp_p
 
 
 def test_rgb_noise_is_repeated_same_state_and_does_not_mutate_truth():
-    import numpy as np
+    np = pytest.importorskip("numpy")
 
     sampled, _ = prepare_episode_reset(scene(), seed=123, options={"randomization": config()})
     truth = np.full((10, 10, 3), 100, np.uint8)

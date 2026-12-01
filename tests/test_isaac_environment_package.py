@@ -197,6 +197,7 @@ def test_optional_isaac_observations_do_not_advertise_snapshots(tmp_path):
 
 
 def test_contact_adapter_rejects_missing_measurements_and_avoids_reverse_double_counting():
+    pytest.importorskip("numpy")
     from scene_factory.isaac_observation import IsaacObservationAdapter
 
     class Contact:
@@ -239,7 +240,7 @@ def test_contact_adapter_rejects_missing_measurements_and_avoids_reverse_double_
 
 
 def test_contact_point_absolute_sum_preserves_opposing_forces_and_rejects_saturated_buffer():
-    import numpy as np
+    np = pytest.importorskip("numpy")
     from scene_factory.isaac_observation import IsaacObservationAdapter
 
     class Opposing:
@@ -271,6 +272,7 @@ def test_contact_point_absolute_sum_preserves_opposing_forces_and_rejects_satura
 
 
 def test_service_can_load_its_completed_build_outside_input_directory(tmp_path):
+    pytest.importorskip("mujoco")
     import time
     from scene_factory.factory import SceneFactory
     from scene_factory.runtime_service import RuntimeService

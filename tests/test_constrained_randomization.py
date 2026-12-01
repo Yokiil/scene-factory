@@ -80,7 +80,7 @@ def test_unsupported_changes_fail_instead_of_silent_ignoring(fixture):
 
 
 def test_sampled_parameters_are_applied_by_mujoco_exporter(fixture):
-    import mujoco
+    mujoco = pytest.importorskip("mujoco")
     from scene_factory.exporters.mujoco_mjcf import MujocoMjcfExporter
 
     scene, config, registry = fixture

@@ -126,7 +126,7 @@ class SceneFactoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             with patch.dict(os.environ, {"SCENE_FACTORY_LLM_MODE": "off"}):
                 app = SceneWebApplication(temporary_directory)
-            scene_dir = Path(temporary_directory) / "example-scene"
+            scene_dir = Path(temporary_directory).resolve() / "example-scene"
             scene_dir.mkdir()
             (scene_dir / "scene.usd").write_bytes(b"dummy usd")
             process = Mock(pid=12345)

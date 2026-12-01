@@ -216,13 +216,14 @@ class SamplingCollectionTests(unittest.TestCase):
 
     def test_redirected_dataset_directory_is_rejected_before_validation_or_resume(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "collection"
+            base_dir = Path(directory).resolve()
+            root = base_dir / "collection"
             self._build(root)
             original_resolve = Path.resolve
 
             def redirected(path, *arguments, **keywords):
                 if path == root / "datasets":
-                    return original_resolve(Path(directory) / "outside")
+                    return original_resolve(base_dir / "outside")
                 return original_resolve(path, *arguments, **keywords)
 
             before = self._hashes(root)

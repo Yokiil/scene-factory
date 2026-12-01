@@ -154,5 +154,11 @@ jobs:
           tests/test_world_state.py
           tests/test_worker_pool.py
           tests/test_runtime_service.py
+          tests/test_service_history_budget.py
+          tests/test_environment_cli.py
+          tests/test_episode_randomization.py
+          tests/test_isaac_assembly_runtime.py
+          tests/test_isaac_environment_package.py
+          tests/test_robot_physics_overrides.py
           tests/test_agent_adapter.py
           tests/test_decision_dataset.py

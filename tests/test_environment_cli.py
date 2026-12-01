@@ -5,6 +5,8 @@ import copy
 import io
 import json
 
+import pytest
+
 from scene_factory.cli import main
 from scene_factory.factory import SceneFactory
 
@@ -24,6 +26,7 @@ def scene_input(tmp_path):
 
 
 def test_build_verify_archive_and_tampered_verification(tmp_path):
+    pytest.importorskip("mujoco")
     path, _ = scene_input(tmp_path)
     package = tmp_path / "environment"
     code, result = invoke(["sandbox", "build", str(path), "--output", str(package)])

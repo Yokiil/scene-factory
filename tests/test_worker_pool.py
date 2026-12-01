@@ -7,6 +7,8 @@ from contextlib import contextmanager
 
 import pytest
 
+pytest.importorskip("mujoco")
+
 from scene_factory.agent import SceneFactoryEnv
 from scene_factory.backends.mujoco import MujocoBackend
 from scene_factory.runtime_client import RuntimeClient, RuntimeClientError

@@ -20,6 +20,7 @@ def _decision(payload):
 
 @pytest.fixture
 def recorded(tmp_path):
+    pytest.importorskip("mujoco")
     path = tmp_path / "scene.json"
     path.write_text(json.dumps({"scene_id": "training_export", "room_dimensions_m": [2, 2, 3], "objects": [
         {"object_id": "module", "asset_id": "mug_blue", "dynamic": True, "bbox_m": [.04, .04, .06],

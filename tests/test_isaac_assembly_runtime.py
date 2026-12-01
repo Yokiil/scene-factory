@@ -164,7 +164,7 @@ def test_session_binds_initial_evidence_to_public_episode_id(tmp_path):
 
 
 def test_requested_finger_drive_parameters_are_applied_and_read_back():
-    import numpy as np
+    np = pytest.importorskip("numpy")
     from scene_factory.backends.isaac import _configure_franka_runtime_drives
 
     class View:
@@ -208,6 +208,7 @@ def test_online_controller_stops_on_success_or_failed_terminal_response():
 
 
 def test_optional_solver_iterations_preserve_defaults_and_verify_runtime_readback():
+    pytest.importorskip("numpy")
     from scene_factory.backends.isaac import _configure_franka_solver_iterations
 
     class Robot:

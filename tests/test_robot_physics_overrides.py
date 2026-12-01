@@ -66,7 +66,7 @@ def test_source_must_not_claim_real_world_measurement_and_solver_limits_must_mat
 
 
 def test_live_tensor_validation_rejects_old_scaled_inertia_and_preserves_evidence():
-    import numpy as np
+    np = pytest.importorskip("numpy")
     from types import SimpleNamespace
 
     class View:

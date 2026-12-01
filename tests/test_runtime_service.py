@@ -274,6 +274,7 @@ def test_locked_environment_rejects_override(running, tmp_path):
 
 
 def test_async_build_and_locked_environment_session(running, tmp_path):
+    pytest.importorskip("mujoco")
     from scene_factory.factory import SceneFactory
 
     factory = SceneFactory()

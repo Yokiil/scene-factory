@@ -73,6 +73,7 @@ def test_real_worker_accepts_more_than_4096_distinct_requests_when_explicitly_bu
 
 
 def test_pooled_worker_rebinds_history_budget_without_inheriting_entries(tmp_path):
+    pytest.importorskip("mujoco")
     scene = {"scene_id": "history-pool", "room_dimensions_m": [2, 2, 3], "objects": [{"object_id": "part", "asset_id": "mug_blue", "dynamic": True,
              "bbox_m": [.04, .04, .06], "pose": {"position": [0, 0, .031], "yaw_deg": 0}}], "task": {}}
     path = tmp_path / "scene.json"

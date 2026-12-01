@@ -20,7 +20,7 @@ def scene_path(tmp_path):
 
 
 def test_package_freezes_inputs_and_reproduces_mjcf_without_original_registry(scene_path, tmp_path):
-    import mujoco
+    mujoco = pytest.importorskip("mujoco")
     from scene_factory.exporters.mujoco_mjcf import MujocoMjcfExporter
     from scene_factory.registry import AssetRegistry
 
@@ -41,6 +41,7 @@ def test_package_freezes_inputs_and_reproduces_mjcf_without_original_registry(sc
 
 
 def test_tampering_and_unsafe_lock_paths_are_rejected(scene_path, tmp_path):
+    pytest.importorskip("mujoco")
     package = tmp_path / "environment"
     build_environment(scene_path, package)
     (package / "scene/layout.json").write_text("{}", encoding="utf-8")
@@ -53,6 +54,7 @@ def test_tampering_and_unsafe_lock_paths_are_rejected(scene_path, tmp_path):
 
 
 def test_cache_reuses_compiled_artifact_but_not_runtime_evidence(scene_path, tmp_path):
+    pytest.importorskip("mujoco")
     from scene_factory.exporters.mujoco_mjcf import MujocoMjcfExporter
 
     cache = tmp_path / "cache"
@@ -82,7 +84,7 @@ def test_unsupported_backend_and_existing_output_fail_without_overwrite(scene_pa
 
 
 def test_selected_mesh_dependency_closure_is_copied_and_checked(tmp_path):
-    import mujoco
+    mujoco = pytest.importorskip("mujoco")
     from scene_factory.registry import AssetRegistry
     from scene_factory.paths import default_registry_path
 
