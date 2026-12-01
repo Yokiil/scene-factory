@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import json
 import mimetypes
 import tempfile
@@ -286,6 +287,7 @@ class StudioBackend:
         llm_cfg = load_llm_config()
         return {
             "version": "0.2.0",
+            "mujoco_available": importlib.util.find_spec("mujoco") is not None,
             "asset_count": len(self.catalog),
             "detailed_asset_count": sum(1 for a in self.catalog.list_all() if a.has_mesh_geometry),
             "llm": {

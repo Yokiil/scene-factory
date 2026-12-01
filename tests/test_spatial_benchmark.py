@@ -30,7 +30,7 @@ def test_nested_se3_transforms_and_rotated_obb_collision() -> None:
         <geom type="plane" pos="0 0 0" size="3 3 0.05"/>
         <body name="parent_frame" pos="1 0 0" euler="0 0 90">
           <body name="child_box" pos="0 0.5 0.2">
-            <freejoint/>
+            <joint name="child_slide_z" type="slide" axis="0 0 1"/>
             <geom type="box" size="0.1 0.1 0.1" mass="0.5"/>
           </body>
         </body>
@@ -45,13 +45,14 @@ def test_nested_se3_transforms_and_rotated_obb_collision() -> None:
     assert child.depth == 1 and child.parent == "parent_frame"
     assert child.world_pos == pytest.approx((0.5, 0.0, 0.2), abs=1e-5)
 
-    # Distance between centers is 0.12m, sum of half-extents is 0.20m -> 0.08m penetration!
+    # Distance between centers is 0.12m, sum of half-extents is 0.20m -> 0.08m SAT penetration
+    # (MuJoCo's symmetric box-box cleavage contact reports half-depth -0.04m per contact point).
     assert len(analysis.colliding_pairs) == 1
     pair = analysis.colliding_pairs[0]
     assert {pair.body_a, pair.body_b} == {"child_box", "sibling_box"}
     assert pair.penetration_m == pytest.approx(0.08, abs=1e-4)
     if analysis.mujoco_crosschecked and pair.mujoco_signed_distance_m is not None:
-        assert pair.mujoco_signed_distance_m == pytest.approx(-0.08, abs=2e-3)
+        assert pair.mujoco_signed_distance_m == pytest.approx(-0.04, abs=2e-3)
 
 
 def test_generate_three_level_benchmark_with_exact_spans(tmp_path: Path) -> None:

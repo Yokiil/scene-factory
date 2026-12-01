@@ -64,6 +64,32 @@ def test_verify_real_mujoco_settle_and_png_render(tmp_path: Path) -> None:
             assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
+def test_verify_degrades_cleanly_when_gl_window_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    mujoco = pytest.importorskip("mujoco")
+    from scene_factory.core import verifier as verifier_mod
+
+    class _NullHeadlessGLContext:
+        def __init__(self, width: int, height: int) -> None:
+            self._context = None
+
+        def make_current(self) -> None:
+            pass
+
+        def free(self) -> None:
+            pass
+
+    monkeypatch.setattr(mujoco.gl_context, "GLContext", _NullHeadlessGLContext, raising=False)
+    verifier_mod._GL_PROBE_CACHE.clear()
+
+    xml = _table_and_mug_xml()
+    report = verify_mujoco_xml(xml, settle_steps=60, render=True)
+    assert report.compiled is True
+    assert report.settled_stable is True
+    assert report.score == 1.0
+    assert report.renders == []
+    assert report.render_error is not None and "offscreen window" in report.render_error
+
+
 def test_randomize_xml_uses_single_compile_and_is_deterministic() -> None:
     pytest.importorskip("mujoco")
     xml = _table_and_mug_xml()

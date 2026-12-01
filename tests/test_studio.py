@@ -29,20 +29,29 @@ def _post_json(url: str, payload: dict) -> dict:
 def test_studio_backend_presets_and_cordis_toggle(tmp_path: Path) -> None:
     backend = StudioBackend(work_dir=tmp_path)
     status = backend.status()
+    has_mujoco = bool(status["mujoco_available"])
     assert status["asset_count"] >= 48
     assert status["detailed_asset_count"] >= 10
     assert len(status["presets"]) == 4
 
-    # Level 2 nested collision preset must compile cleanly in MuJoCo and detect analytical collision.
+    # Level 2 nested collision preset must detect analytical collision and compile when MuJoCo is installed.
     col_scene = backend.build_preset("level2_nested_collision")
-    assert col_scene["verification"]["compiled"] is True
+    if has_mujoco:
+        assert col_scene["verification"]["compiled"] is True
+    else:
+        assert col_scene["verification"]["compiled"] is False
+        assert "MuJoCo runtime unavailable" in (col_scene["verification"]["error"] or "")
     assert col_scene["analysis"]["assembly_valid"] is False
     assert len(col_scene["analysis"]["colliding_pairs"]) >= 1
     assert len(col_scene["scene_3d"]["bodies"]) >= 4
 
-    # Three-tier dessert display preset must compile cleanly with zero collisions and zero floating.
+    # Three-tier dessert display preset must have zero analytical collisions/floating and compile when MuJoCo is installed.
     dessert_scene = backend.build_preset("dessert_display")
-    assert dessert_scene["verification"]["compiled"] is True
+    if has_mujoco:
+        assert dessert_scene["verification"]["compiled"] is True
+    else:
+        assert dessert_scene["verification"]["compiled"] is False
+        assert "MuJoCo runtime unavailable" in (dessert_scene["verification"]["error"] or "")
     assert dessert_scene["analysis"]["assembly_valid"] is True
     assert len(dessert_scene["analysis"]["colliding_pairs"]) == 0
     assert len(dessert_scene["analysis"]["floating_bodies"]) == 0
@@ -73,13 +82,19 @@ def test_studio_http_server_routes(tmp_path: Path) -> None:
 
         status = _get_json(f"{base}/api/status")
         assert status["version"] == "0.2.0"
+        has_mujoco = bool(status["mujoco_available"])
 
         demo = _get_json(f"{base}/api/preset/kitchen_high_fidelity")
         assert demo["ok"] is True
-        assert demo["verification"]["compiled"] is True
-        assert demo["verification"]["score"] >= 0.8
+        if has_mujoco:
+            assert demo["verification"]["compiled"] is True
+            assert demo["verification"]["score"] >= 0.8
+            assert len(demo["variants"]) >= 1
+        else:
+            assert demo["verification"]["compiled"] is False
+            assert "MuJoCo runtime unavailable" in (demo["verification"]["error"] or "")
+            assert demo["variants"] == []
         assert demo["trace"] is not None
-        assert len(demo["variants"]) >= 1
         assert len(demo["scene_3d"]["meshes"]) >= 5
 
         geoms = extract_render_geoms(demo["xml"])

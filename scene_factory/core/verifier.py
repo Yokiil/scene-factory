@@ -9,15 +9,86 @@ agents can visually self-critique and self-correct. Never mutates or silently
 from __future__ import annotations
 
 import base64
+import ctypes.util
 import hashlib
 import importlib
 import math
+import os
 import struct
+import sys
 import xml.etree.ElementTree as ET
 import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+_GL_PROBE_CACHE: dict[tuple[int, str, str, str], str | None] = {}
+
+
+def _configure_headless_gl_env() -> None:
+    """Select an offscreen backend before MuJoCo's first import on headless Linux."""
+    if "mujoco" in sys.modules or not sys.platform.startswith("linux"):
+        return
+    if os.environ.get("MUJOCO_GL") or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return
+    if ctypes.util.find_library("OSMesa"):
+        os.environ["MUJOCO_GL"] = "osmesa"
+    elif ctypes.util.find_library("EGL"):
+        os.environ["MUJOCO_GL"] = "egl"
+
+
+def _ensure_offscreen_gl_context(mujoco: Any) -> None:
+    """Verify a real OpenGL context can be made current before calling C++ MjrContext.
+
+    Upstream ``mujoco.glfw.GLContext`` does not raise when ``glfw.init()`` or
+    ``glfw.create_window()`` fails on headless Linux, leaving ``_context=None``
+    and causing ``MjrContext`` to abort the Python process with SIGABRT (134).
+    """
+    gl_context_mod = getattr(mujoco, "gl_context", None)
+    ctx_cls = getattr(gl_context_mod, "GLContext", None) if gl_context_mod is not None else None
+    if ctx_cls is None:
+        raise RuntimeError("MuJoCo OpenGL context is disabled (MUJOCO_GL=disable)")
+
+    cache_key = (
+        id(ctx_cls),
+        os.environ.get("MUJOCO_GL", ""),
+        os.environ.get("DISPLAY", ""),
+        os.environ.get("WAYLAND_DISPLAY", ""),
+    )
+    if cache_key in _GL_PROBE_CACHE:
+        cached_err = _GL_PROBE_CACHE[cache_key]
+        if cached_err is not None:
+            raise RuntimeError(cached_err)
+        return
+
+    probe = None
+    try:
+        probe = ctx_cls(64, 64)
+        raw_ctx = getattr(probe, "_context", True)
+        if not raw_ctx:
+            raise RuntimeError(
+                "MuJoCo GLContext failed to create an offscreen window "
+                "(headless environment without X11/Wayland/Xvfb/OSMesa/EGL)"
+            )
+        probe.make_current()
+        if getattr(ctx_cls, "__module__", "").endswith(".glfw"):
+            glfw = importlib.import_module("glfw")
+            if not glfw.get_current_context():
+                raise RuntimeError("GLFW failed to make OpenGL context current")
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        _GL_PROBE_CACHE[cache_key] = msg
+        raise
+    else:
+        _GL_PROBE_CACHE[cache_key] = None
+    finally:
+        if probe is not None:
+            free = getattr(probe, "free", None)
+            if callable(free):
+                try:
+                    free()
+                except Exception:
+                    pass
 
 
 def encode_png(rgb: Any) -> bytes:
@@ -144,6 +215,7 @@ def verify_mujoco_xml(
         return VerificationReport(compiled=False, xml_sha256=xml_sha, error=f"XML parse error: {exc}")
 
     try:
+        _configure_headless_gl_env()
         mujoco = importlib.import_module("mujoco")
         np = importlib.import_module("numpy")
     except Exception as exc:
@@ -221,6 +293,7 @@ def verify_mujoco_xml(
     render_error: str | None = None
     if render and finite:
         try:
+            _ensure_offscreen_gl_context(mujoco)
             render_xml, cam_names = _inject_render_cameras(xml, width, height)
             rmodel = mujoco.MjModel.from_xml_string(render_xml)
             rdata = mujoco.MjData(rmodel)

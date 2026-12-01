@@ -20,6 +20,7 @@ mujoco = ["mujoco>=3.3,<3.4"]
 scene-factory = "scene_factory.cli:main"
 
 [tool.setuptools]
+include-package-data = false
 packages = [
   "scene_factory",
   "scene_factory.core",

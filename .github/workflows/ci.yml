@@ -40,9 +40,17 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - name: Install headless OpenGL packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libgl1 libgl1-mesa-dri
       - name: Install MuJoCo + dev dependencies
         run: python -m pip install -e ".[dev,mujoco]"
       - name: Verify MuJoCo runtime
         run: python -c "import mujoco, numpy; print(mujoco.__version__)"
-      - name: Test full v2 suite with MuJoCo
-        run: python -B -m pytest -p no:cacheprovider -q
+      - name: Test full v2 suite with MuJoCo and offscreen GL
+        run: xvfb-run -a python -B -m pytest -p no:cacheprovider -q
+      - name: Verify headless fallback without GL context
+        env:
+          MUJOCO_GL: disable
+        run: python -B -m pytest -p no:cacheprovider -q tests/test_verifier_and_randomizer.py
