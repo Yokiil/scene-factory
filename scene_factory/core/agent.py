@@ -119,6 +119,7 @@ class SceneAgent:
             "has_images": bool(images),
             "mode": self.mode,
             "turn": 0,
+            "xml": workspace.xml,
         }
         base_prompt = _NAKED_SYSTEM_PROMPT if self.mode == "naked" else _BASE_SYSTEM_PROMPT
         prompt_parts = [base_prompt, *self.cordis.collect_prompt_sections(state)]
@@ -190,12 +191,14 @@ class SceneAgent:
 
             rendered_for_turn: list[dict[str, Any]] = []
             for tc in response.tool_calls:
+                state["xml"] = workspace.xml
                 args, hints, block_reason = self.cordis.run_before_tool(tc.name, tc.arguments, state)
                 if block_reason is not None:
                     result: dict[str, Any] = {"ok": False, "blocked": True, "error": block_reason}
                     imgs: list[dict[str, Any]] = []
                 else:
                     result, imgs = toolbox.execute(tc.name, args)
+                    state["xml"] = workspace.xml
                     if hints:
                         result["advisory_hints"] = hints
                     if tc.name == "verify_xml" and "verification" in result:

@@ -16,6 +16,13 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+from ..spatial.geometry import (
+    GeomOBB,
+    _element_rotation,
+    analyze_xml_spatial,
+    geom_contains_xy,
+    mat3_to_quat_wxyz,
+)
 from .mjcf import format_xml
 
 
@@ -82,14 +89,28 @@ def randomize_xml(
         raise ValueError("invalid friction_scale_range")
 
     base_root = ET.fromstring(xml)
+    compiler = base_root.find("compiler")
+    angle_degrees = not (
+        compiler is not None and compiler.attrib.get("angle", "degree").lower() == "radian"
+    )
     world = base_root.find("worldbody")
     if world is None:
         raise ValueError("MuJoCo XML has no <worldbody>")
 
+    floor_z = 0.0
+    for g in world.findall("geom"):
+        if g.attrib.get("type", "").lower() == "plane":
+            floor_z = _parse_floats(g.attrib.get("pos", ""), 3, (0.0, 0.0, 0.0))[2]
+            break
+
+    base_spatial = analyze_xml_spatial(xml, collision_tol_m=penetration_tol_m)
     include_set = set(include_bodies) if include_bodies else None
     exclude_set = set(exclude_bodies) if exclude_bodies else set()
 
     targets: list[tuple[str, list[float], tuple[float, float, float, float]]] = []
+    # For elevated objects resting on tables/shelves/trays: `(supporter_geom, center_offset_xy, pad_m)`
+    support_constraints: dict[str, tuple[GeomOBB, tuple[float, float], float]] = {}
+
     for body in world.findall("body"):
         name = body.attrib.get("name", "")
         if not name or body.find("freejoint") is None:
@@ -99,10 +120,33 @@ def randomize_xml(
         if name in exclude_set:
             continue
         pos = _parse_floats(body.attrib.get("pos", ""), 3, (0.0, 0.0, 0.0))
-        q_raw = _parse_floats(body.attrib.get("quat", ""), 4, (1.0, 0.0, 0.0, 0.0))
-        norm = math.sqrt(sum(v * v for v in q_raw)) or 1.0
-        quat = (q_raw[0] / norm, q_raw[1] / norm, q_raw[2] / norm, q_raw[3] / norm)
+        if "quat" in body.attrib:
+            q_raw = _parse_floats(body.attrib.get("quat", ""), 4, (1.0, 0.0, 0.0, 0.0))
+            norm = math.sqrt(sum(v * v for v in q_raw)) or 1.0
+            quat = (q_raw[0] / norm, q_raw[1] / norm, q_raw[2] / norm, q_raw[3] / norm)
+        else:
+            quat = mat3_to_quat_wxyz(_element_rotation(body, angle_degrees=angle_degrees))
         targets.append((name, pos, quat))
+
+        bgeom = base_spatial.bodies.get(name)
+        if bgeom is not None and bgeom.geoms and bgeom.aabb_min[2] > floor_z + 0.05:
+            cx0, cy0, _ = bgeom.world_center
+            bottom_z = bgeom.aabb_min[2]
+            best_og: GeomOBB | None = None
+            best_gap = 1e18
+            for oname, obody in base_spatial.bodies.items():
+                if oname == name or not obody.geoms:
+                    continue
+                for og in obody.geoms:
+                    inside, top_z = geom_contains_xy(og, cx0, cy0, pad_m=0.015)
+                    gap = bottom_z - top_z
+                    if inside and -0.015 <= gap <= 0.04 and gap < best_gap:
+                        best_gap = gap
+                        best_og = og
+            if best_og is not None:
+                strict_inside, _ = geom_contains_xy(best_og, cx0, cy0, pad_m=-0.01)
+                pad = -0.01 if strict_inside else 0.0
+                support_constraints[name] = (best_og, (cx0 - pos[0], cy0 - pos[1]), pad)
 
     mujoco = None
     model = None
@@ -158,10 +202,39 @@ def randomize_xml(
                     "friction_scale": round(f_scale, 4),
                 }
 
+            # Reject samples that push elevated tabletop/shelf items off their support surface.
+            support_ok = True
+            for name, (sup_og, (ox, oy), pad) in support_constraints.items():
+                if name in pert:
+                    np_pos = pert[name]["pos"]
+                    inside, _ = geom_contains_xy(sup_og, np_pos[0] + ox, np_pos[1] + oy, pad_m=pad)
+                    if not inside:
+                        support_ok = False
+                        break
+            if not support_ok and attempt < max_attempts:
+                continue
+
             if mujoco is None or model is None or data is None:
-                chosen_pert = pert
-                chosen_pen = 0.0
-                break
+                cand_root = copy.deepcopy(base_root)
+                cand_world = cand_root.find("worldbody")
+                assert cand_world is not None
+                for cbody in cand_world.findall("body"):
+                    cname = cbody.attrib.get("name", "")
+                    if cname in pert:
+                        for orient_attr in ("euler", "axisangle", "xyaxes", "zaxis"):
+                            cbody.attrib.pop(orient_attr, None)
+                        cbody.set("pos", _fmt(pert[cname]["pos"]))
+                        cbody.set("quat", _fmt(pert[cname]["quat"]))
+                cand_sp = analyze_xml_spatial(
+                    ET.tostring(cand_root, encoding="unicode"), collision_tol_m=penetration_tol_m
+                )
+                patched_checks += 1
+                worst_pen = max((p.penetration_m for p in cand_sp.colliding_pairs), default=0.0)
+                if (support_ok and worst_pen <= penetration_tol_m) or attempt == max_attempts:
+                    chosen_pert = pert
+                    chosen_pen = worst_pen
+                    break
+                continue
 
             # In-place MjModel parameter patch — avoids recompiling XML per attempt.
             for arr, backup in base_arrays.items():
@@ -191,7 +264,7 @@ def randomize_xml(
                 d = float(data.contact[ci].dist)
                 if d < 0.0 and -d > worst_pen:
                     worst_pen = -d
-            if worst_pen <= penetration_tol_m or attempt == max_attempts:
+            if (support_ok and worst_pen <= penetration_tol_m) or attempt == max_attempts:
                 chosen_pert = pert
                 chosen_pen = worst_pen
                 break
@@ -205,6 +278,8 @@ def randomize_xml(
             if name not in chosen_pert:
                 continue
             info = chosen_pert[name]
+            for orient_attr in ("euler", "axisangle", "xyaxes", "zaxis"):
+                body.attrib.pop(orient_attr, None)
             body.set("pos", _fmt(info["pos"]))
             body.set("quat", _fmt(info["quat"]))
             m_scale = info["mass_scale"]

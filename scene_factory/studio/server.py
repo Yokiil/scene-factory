@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from ..cordis import CordisContext, apply_cordis_config, load_cordis_config
+from ..cordis import CordisContext, apply_cordis_config, default_cordis_path, load_cordis_config
 from ..core import (
     AssetCatalog,
     FragmentCache,
@@ -40,26 +40,57 @@ from ..spatial.benchmark import _build_level2_nested_pair
 from ..spatial.geometry import (
     _EYE,
     _add,
+    _cross,
+    _dot,
     _element_rotation,
     _mat_mul,
     _mat_vec,
+    _norm,
+    _parse_geom_defaults,
+    _rotation_from_attrib,
+    _sub,
     _vec3,
     analyze_xml_spatial,
+    quat_wxyz_to_mat3,
 )
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+def _z_align_rot(direction: tuple[float, float, float]) -> Any:
+    """Build a 3x3 rotation matrix mapping local +Z onto `direction`."""
+    ln = _norm(direction)
+    if ln <= 1e-9:
+        return _EYE
+    d = (direction[0] / ln, direction[1] / ln, direction[2] / ln)
+    dot_z = max(-1.0, min(1.0, _dot((0.0, 0.0, 1.0), d)))
+    if dot_z > 0.999999:
+        return _EYE
+    if dot_z < -0.999999:
+        return ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))
+    axis = _cross((0.0, 0.0, 1.0), d)
+    an = _norm(axis) or 1.0
+    import math
+
+    half = math.acos(dot_z) / 2.0
+    s = math.sin(half) / an
+    return quat_wxyz_to_mat3((math.cos(half), axis[0] * s, axis[1] * s, axis[2] * s))
+
+
 def extract_render_geoms(xml: str) -> dict[str, Any]:
-    """Parse all MuJoCo bodies, geoms, and inline meshes into world-frame 3D viewer primitives."""
+    """Parse all MuJoCo bodies, geoms, defaults, materials, and inline meshes into world-frame 3D primitives."""
+    if not xml or not xml.strip():
+        return {"bodies": [], "meshes": {}}
     root = ET.fromstring(xml)
     compiler = root.find("compiler")
     angle_degrees = not (
         compiler is not None and compiler.attrib.get("angle", "degree").lower() == "radian"
     )
+    geom_defaults = _parse_geom_defaults(root)
 
     meshes: dict[str, dict[str, list[float] | list[int]]] = {}
+    materials_rgba: dict[str, list[float]] = {}
     asset = root.find("asset")
     if asset is not None:
         for mesh in asset.findall("mesh"):
@@ -71,24 +102,99 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
             verts = [float(v) for v in raw_v.split()]
             faces = [int(i) for i in raw_f.split()] if raw_f else []
             meshes[name] = {"vertices": verts, "faces": faces}
+        for mat in asset.findall("material"):
+            mname = mat.attrib.get("name", "")
+            mrgba = [float(v) for v in mat.attrib.get("rgba", "").split()]
+            if mname and len(mrgba) >= 4:
+                materials_rgba[mname] = mrgba[:4]
 
     world = root.find("worldbody")
     if world is None:
         return {"bodies": [], "meshes": {}}
 
+    def _build_geom_dict(
+        geom: ET.Element,
+        gi: int,
+        bname: str,
+        active_class: str,
+        wpos: tuple[float, float, float],
+        wrot: Any,
+    ) -> dict[str, Any] | None:
+        gclass = geom.attrib.get("class") or active_class
+        eff = {**geom_defaults.get("main", {}), **geom_defaults.get(gclass, {}), **geom.attrib}
+        gtype = eff.get(
+            "type",
+            "sphere" if "size" in eff and len(eff["size"].split()) == 1 else "box",
+        ).lower()
+        if gtype == "plane":
+            return None
+        size_vals = [float(v) for v in eff.get("size", "").split()]
+        if "fromto" in eff:
+            ft = [float(v) for v in eff["fromto"].split()]
+            if len(ft) == 6:
+                p1, p2 = (ft[0], ft[1], ft[2]), (ft[3], ft[4], ft[5])
+                gpos_l = ((p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0, (p1[2] + p2[2]) / 2.0)
+                delta = _sub(p2, p1)
+                half_len = _norm(delta) / 2.0
+                grot_l = _z_align_rot(delta)
+                r = size_vals[0] if size_vals else 0.02
+                size_vals = [r, half_len] if gtype in {"cylinder", "capsule"} else [r, r, half_len]
+            else:
+                gpos_l = _vec3(eff.get("pos"))
+                grot_l = _rotation_from_attrib(eff, angle_degrees=angle_degrees)
+        else:
+            gpos_l = _vec3(eff.get("pos"))
+            grot_l = _rotation_from_attrib(eff, angle_degrees=angle_degrees)
+
+        gpos_w = _add(wpos, _mat_vec(wrot, gpos_l))
+        grot_w = _mat_mul(wrot, grot_l)
+        rgba_raw = eff.get("rgba", "")
+        rgba_vals = [float(v) for v in rgba_raw.split()] if rgba_raw else []
+        if len(rgba_vals) < 4:
+            mat_ref = eff.get("material", "")
+            rgba_vals = list(materials_rgba.get(mat_ref, [0.62, 0.66, 0.72, 1.0]))
+        return {
+            "name": eff.get("name") or f"{bname}_g{gi}",
+            "type": gtype,
+            "mesh": eff.get("mesh"),
+            "size": size_vals,
+            "pos": [round(v, 6) for v in gpos_w],
+            "rot": [[round(c, 6) for c in row] for row in grot_w],
+            "rgba": rgba_vals[:4],
+        }
+
     bodies_out: list[dict[str, Any]] = []
+    world_geoms_out: list[dict[str, Any]] = []
+    for gi, wgeom in enumerate(world.findall("geom")):
+        built = _build_geom_dict(wgeom, gi, "_world_static", "main", (0.0, 0.0, 0.0), _EYE)
+        if built is not None:
+            world_geoms_out.append(built)
+    if world_geoms_out:
+        bodies_out.append(
+            {
+                "name": "_world_static",
+                "parent": None,
+                "depth": 0,
+                "dynamic": False,
+                "world_pos": [0.0, 0.0, 0.0],
+                "world_rot": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "geoms": world_geoms_out,
+            }
+        )
 
     def _walk(
         node: ET.Element,
         parent_name: str | None,
         parent_pos: tuple[float, float, float],
         parent_rot: Any,
+        active_class: str,
         depth: int,
         counter: list[int],
     ) -> None:
         for child in node.findall("body"):
             counter[0] += 1
             bname = child.attrib.get("name") or f"body_{counter[0]}"
+            body_class = child.attrib.get("childclass") or active_class
             lpos = _vec3(child.attrib.get("pos"))
             lrot = _element_rotation(child, angle_degrees=angle_degrees)
             wpos = _add(parent_pos, _mat_vec(parent_rot, lpos))
@@ -97,28 +203,9 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
 
             geoms_out: list[dict[str, Any]] = []
             for gi, geom in enumerate(child.findall("geom")):
-                gtype = geom.attrib.get("type", "box").lower()
-                if gtype == "plane":
-                    continue
-                gpos_l = _vec3(geom.attrib.get("pos"))
-                grot_l = _element_rotation(geom, angle_degrees=angle_degrees)
-                gpos_w = _add(wpos, _mat_vec(wrot, gpos_l))
-                grot_w = _mat_mul(wrot, grot_l)
-                rgba_vals = [float(v) for v in geom.attrib.get("rgba", "0.62 0.66 0.72 1").split()]
-                if len(rgba_vals) < 4:
-                    rgba_vals = [0.62, 0.66, 0.72, 1.0]
-                size_vals = [float(v) for v in geom.attrib.get("size", "").split()]
-                geoms_out.append(
-                    {
-                        "name": geom.attrib.get("name") or f"{bname}_g{gi}",
-                        "type": gtype,
-                        "mesh": geom.attrib.get("mesh"),
-                        "size": size_vals,
-                        "pos": [round(v, 6) for v in gpos_w],
-                        "rot": [[round(c, 6) for c in row] for row in grot_w],
-                        "rgba": rgba_vals[:4],
-                    }
-                )
+                built = _build_geom_dict(geom, gi, bname, body_class, wpos, wrot)
+                if built is not None:
+                    geoms_out.append(built)
 
             bodies_out.append(
                 {
@@ -131,9 +218,9 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
                     "geoms": geoms_out,
                 }
             )
-            _walk(child, bname, wpos, wrot, depth + 1, counter)
+            _walk(child, bname, wpos, wrot, body_class, depth + 1, counter)
 
-    _walk(world, None, (0.0, 0.0, 0.0), _EYE, 0, [0])
+    _walk(world, None, (0.0, 0.0, 0.0), _EYE, "main", 0, [0])
     return {"bodies": bodies_out, "meshes": meshes}
 
 
@@ -237,8 +324,7 @@ class StudioBackend:
         self.render_dir.mkdir(exist_ok=True)
 
         self.cordis = CordisContext()
-        default_cfg = Path("config/cordis.toml")
-        self.cordis_path = Path(cordis_config) if cordis_config else (default_cfg if default_cfg.is_file() else None)
+        self.cordis_path = Path(cordis_config) if cordis_config else default_cordis_path()
         self._plugin_catalog: list[dict[str, Any]] = []
         if self.cordis_path and self.cordis_path.is_file():
             self._plugin_catalog = load_cordis_config(self.cordis_path)
@@ -412,6 +498,7 @@ class StudioBackend:
         images_data_urls: list[str] | None = None,
         randomize_count: int = 0,
         seed: int = 42,
+        mode: str = "full",
         no_plugins: bool = False,
         demo_mode: bool = False,
     ) -> dict[str, Any]:
@@ -440,7 +527,14 @@ class StudioBackend:
         with self._lock:
             ctx = CordisContext() if no_plugins else self.cordis
             out_dir = self.work_dir / f"gen_{hashlib.sha256(prompt.encode()).hexdigest()[:10]}"
-            agent = SceneAgent(LLMClient(cfg), catalog=self.catalog, cordis=ctx, max_turns=10)
+            turns = 6 if mode == "naked" else 12
+            agent = SceneAgent(
+                LLMClient(cfg),
+                catalog=self.catalog,
+                cordis=ctx,
+                max_turns=turns,
+                mode=mode,
+            )
             result = agent.run(
                 prompt,
                 images=saved_images,
@@ -478,7 +572,16 @@ class StudioBackend:
                             pass
 
         self.latest_trace = trace_dict
-        analysis = analyze_xml_spatial(result.xml, crosscheck_mujoco=True)
+        if result.xml and result.xml.strip():
+            try:
+                analysis_dict = analyze_xml_spatial(result.xml, crosscheck_mujoco=True).to_dict()
+                scene_3d = extract_render_geoms(result.xml)
+            except Exception:
+                analysis_dict = {"body_count": 0, "bodies": {}, "colliding_pairs": [], "floating_bodies": [], "assembly_valid": False}
+                scene_3d = {"bodies": [], "meshes": {}}
+        else:
+            analysis_dict = {"body_count": 0, "bodies": {}, "colliding_pairs": [], "floating_bodies": [], "assembly_valid": False}
+            scene_3d = {"bodies": [], "meshes": {}}
         ver_dict = result.verification.to_dict(include_base64=False)
         for item in ver_dict.get("renders", []):
             if item.get("path") and result.output_dir:
@@ -512,9 +615,9 @@ class StudioBackend:
             "title": title,
             "xml": result.xml,
             "xml_sha256": result.xml_sha256,
-            "analysis": analysis.to_dict(),
+            "analysis": analysis_dict,
             "verification": ver_dict,
-            "scene_3d": extract_render_geoms(result.xml),
+            "scene_3d": scene_3d,
             "trace": trace_dict,
             "variants": variant_payloads,
         }
@@ -647,6 +750,7 @@ def create_studio_server(
                         images_data_urls=body.get("images") or [],
                         randomize_count=int(body.get("randomize_count", 0)),
                         seed=int(body.get("seed", 42)),
+                        mode=str(body.get("mode", "full")),
                         no_plugins=bool(body.get("no_plugins", False)),
                         demo_mode=bool(body.get("demo_mode", False)),
                     )

@@ -37,19 +37,38 @@ def test_mcp_stdio_plugin_roundtrip() -> None:
                 },
             },
         },
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "spatial_check_xml",
+                "arguments": {
+                    "xml": '<mujoco><worldbody><geom type="plane" size="2 2 0.05"/><body name="b1" pos="0 0 0.05"><freejoint/><geom type="box" size="0.05 0.05 0.05"/></body></worldbody></mujoco>'
+                },
+            },
+        },
     ]
     stdin = io.StringIO("\n".join(json.dumps(r) for r in requests) + "\n")
     stdout = io.StringIO()
     assert run_stdio_server(stdin=stdin, stdout=stdout) == 0
 
     replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
-    assert len(replies) == 4
+    assert len(replies) == 5
     assert replies[0]["result"]["serverInfo"]["name"] == "scene-factory"
     tool_names = {t["name"] for t in replies[1]["result"]["tools"]}
-    assert {"search_assets", "compose_assets_xml", "verify_mujoco_xml", "randomize_mujoco_xml"} <= tool_names
+    assert {
+        "search_assets",
+        "compose_assets_xml",
+        "verify_mujoco_xml",
+        "randomize_mujoco_xml",
+        "spatial_check_xml",
+    } <= tool_names
 
     composed = json.loads(replies[3]["result"]["content"][0]["text"])
     assert "<mujoco" in composed["xml"] and "mug_1" in composed["xml"]
+    spatial = json.loads(replies[4]["result"]["content"][0]["text"])
+    assert spatial["body_count"] == 1 and spatial["assembly_valid"] is True
 
 
 def test_cli_assets_plugins_verify_and_randomize(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

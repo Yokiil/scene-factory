@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-02
+
+### Added (SceneFactory v2 — Scene-to-MJCF Engine)
+
+- **Native Multimodal Scene-to-MJCF Agent (`scene_factory.core`)**: zero-dependency OpenAI-compatible VLM/LLM tool-calling loop (`full` mode with 6 atomic tools and `naked` mode with pure `write_xml`/`edit_xml` file editing), content-addressed `FragmentCache` over 51 assets (including 15 multi-part convex mesh assets), automatic multi-turn superseded render compaction, and SFT/RL-ready `scene_factory.agent_trace.v2` exporter (`export-sft`).
+- **Cordis-Style Reversible Plugin Microkernel (`scene_factory.cordis`)**: disposable `PluginScope` lifecycle governed by `config/cordis.toml` (`added_for_model` + `exit_criteria`), shipping mode-aware `mjcf_prompt_hints`, zero-render `xml_spatial_hint` (SE(3) + OBB collision/floating + camera S-Space ordering), and `xml_safety_guard`.
+- **Zero-Render Analytical Spatial Solver & S-Space Suite (`scene_factory.spatial`)**: pure-Python MJCF `<default class>` / `childclass` inheritance, `<worldbody>` static fixtures, nested SE(3) kinematics, 3D OBB Separating Axis Theorem (SAT) signed distance, rotated support-footprint containment, 3-level minimal-pair `benchmark-xml`, and 6D S-Space probing/steering (`sspace_probe`).
+- **In-Place Collision & Support-Bound Checked Randomizer (`randomize_xml`)**: fast single-compile `MjModel` parameter patching (`mj_setConst + mj_resetData + mj_forward`) with `euler`/`axisangle`-safe quaternion composition, elevated support-surface boundary retention, and pure-Python OBB fallback.
+- **4-Tier 16-Task Naked-LLM vs Agent Benchmark (`eval-baseline`)**: offline collision rate, floating/out-of-bounds/scale plausibility, settling stability, and S-Space cross-modal alignment evaluator, documented in `docs/BASELINE_EVALUATION.md`.
+- **Precision 3D Studio & Zero-Dependency MCP Server**: browser-based Three.js + MuJoCo workspace (`scene-factory studio`) and JSON-RPC 2.0 stdio MCP server (`scene-factory mcp` exposing `search_assets`, `compose_assets_xml`, `verify_mujoco_xml`, `randomize_mujoco_xml`, and `spatial_check_xml`).
+
+### Changed
+
+- Promoted `v2` architecture to `main` and archived the legacy v1 sandbox, Isaac Sim / Franka runtime, assembly recipes, and web queue under `archive/v1/` (and branch `v1-archive` / tag `v0.1-sandbox-archive`).
+- Bundled `registry.jsonl`, multi-part convex `geometry.json` manifests, and `cordis.toml` into standalone wheels with out-of-tree path resolution.
+
+## 0.1-archive (Legacy Sandbox Snapshot)
 
 ### Added
 

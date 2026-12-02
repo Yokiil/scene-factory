@@ -207,6 +207,10 @@ export class StudioViewport {
           geometry = new THREE.CapsuleGeometry(g.size[0], g.size[1] * 2, 8, 18);
           geometry.rotateX(Math.PI / 2);
           triCount += 160;
+        } else if (g.type === "ellipsoid" && g.size.length >= 3) {
+          geometry = new THREE.SphereGeometry(1, 24, 18);
+          geometry.scale(g.size[0], g.size[1], g.size[2]);
+          triCount += 720;
         }
         if (!geometry) continue;
 

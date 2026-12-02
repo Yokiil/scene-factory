@@ -106,3 +106,32 @@ def test_studio_http_server_routes(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_extract_render_geoms_supports_defaults_materials_world_fixtures_and_empty() -> None:
+    assert extract_render_geoms("") == {"bodies": [], "meshes": {}}
+
+    rich_xml = """<mujoco>
+      <asset>
+        <material name="red_mat" rgba="0.85 0.15 0.12 1"/>
+      </asset>
+      <default>
+        <default class="dish"><geom type="cylinder" size="0.09 0.003" material="red_mat"/></default>
+      </default>
+      <worldbody>
+        <geom name="floor" type="plane" size="3 3 0.05"/>
+        <geom name="pedestal" type="box" pos="0 0 0.35" size="0.4 0.3 0.35"/>
+        <body name="plate" pos="0 0 0.703" childclass="dish">
+          <freejoint/>
+          <geom/>
+        </body>
+      </worldbody>
+    </mujoco>"""
+    parsed = extract_render_geoms(rich_xml)
+    by_name = {b["name"]: b for b in parsed["bodies"]}
+    assert "_world_static" in by_name
+    assert by_name["_world_static"]["geoms"][0]["name"] == "pedestal"
+    plate_geom = by_name["plate"]["geoms"][0]
+    assert plate_geom["type"] == "cylinder"
+    assert plate_geom["size"] == [0.09, 0.003]
+    assert plate_geom["rgba"] == [0.85, 0.15, 0.12, 1.0]

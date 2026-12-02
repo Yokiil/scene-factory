@@ -4,11 +4,33 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
 
 from .kernel import CordisContext, PluginMeta
+
+
+def default_cordis_path() -> Path | None:
+    """Resolve `config/cordis.toml` from env override, CWD, source repo, or installed wheel."""
+    env_cfg = os.environ.get("SCENE_FACTORY_CORDIS_CONFIG", "").strip()
+    if env_cfg:
+        p = Path(env_cfg)
+        if p.is_file():
+            return p
+    here = Path(__file__).resolve()
+    candidates = [
+        Path("config/cordis.toml"),
+        *(parent / "config" / "cordis.toml" for parent in here.parents),
+        Path(sys.prefix) / "share" / "scene-factory" / "config" / "cordis.toml",
+        *(parent / "share" / "scene-factory" / "config" / "cordis.toml" for parent in here.parents),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _resolve_factory(entrypoint: str) -> Any:

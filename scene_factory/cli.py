@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from .cordis import CordisContext, apply_cordis_config, load_cordis_config
+from .cordis import CordisContext, apply_cordis_config, default_cordis_path, load_cordis_config
 from .core import (
     AssetCatalog,
     LLMClient,
@@ -26,8 +26,7 @@ from .studio import run_studio
 
 
 def _default_cordis_path() -> Path | None:
-    candidate = Path("config/cordis.toml")
-    return candidate if candidate.is_file() else None
+    return default_cordis_path()
 
 
 def _build_parser() -> argparse.ArgumentParser:

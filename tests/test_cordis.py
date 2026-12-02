@@ -71,7 +71,54 @@ def test_xml_guard_advise_vs_traversal_block() -> None:
     assert blocked is None
     assert hints and "XML syntax error" in hints[0]
 
-    # Path traversal in external file attributes is blocked.
+    # Path traversal in external file attributes is blocked on both write_xml and edit_xml.
     bad_xml = '<mujoco><asset><mesh name="m" file="../../etc/passwd"/></asset></mujoco>'
     _, _, blocked = ctx.run_before_tool("write_xml", {"xml": bad_xml}, {})
     assert blocked is not None and "disallowed" in blocked
+
+    base_xml = '<mujoco><asset><mesh name="m" vertex="0 0 0 1 0 0 0 1 0"/></asset><worldbody/></mujoco>'
+    _, _, blocked_edit = ctx.run_before_tool(
+        "edit_xml",
+        {"old_text": 'vertex="0 0 0 1 0 0 0 1 0"', "new_text": 'file="C:/Windows/win.ini"'},
+        {"xml": base_xml},
+    )
+    assert blocked_edit is not None and "disallowed" in blocked_edit
+
+
+def test_prompt_hints_mode_aware_and_spatial_hint_edit_and_sspace() -> None:
+    from scene_factory.cordis.plugins.spatial_check import plugin as spatial_plugin
+
+    ctx = CordisContext()
+    apply_cordis_config(ctx, Path("config/cordis.toml"))
+
+    naked_prompt = "\n".join(ctx.collect_prompt_sections({"mode": "naked", "has_images": True}))
+    assert "verify_xml" not in naked_prompt
+    assert "search_assets" not in naked_prompt
+    assert "<worldbody>" in naked_prompt
+    assert "texrepeat" in naked_prompt
+
+    full_prompt = "\n".join(ctx.collect_prompt_sections({"mode": "full", "has_images": True}))
+    assert "verify_xml" in full_prompt
+    assert "search_assets" in full_prompt
+
+    # Mount xml_spatial_hint and verify it triggers after edit_xml and enriches verify_xml with S-Space order.
+    ctx.mount(
+        spatial_plugin,
+        PluginMeta(name="xml_spatial_hint", kind="tool_hook", purpose="zero-render spatial check"),
+    )
+    colliding_xml = """<mujoco><worldbody>
+      <geom type="plane" pos="0 0 0" size="3 3 0.05"/>
+      <body name="left_box" pos="0 0 0.05"><freejoint/><geom type="box" size="0.06 0.06 0.05"/></body>
+      <body name="right_box" pos="0.05 0 0.05"><freejoint/><geom type="box" size="0.06 0.06 0.05"/></body>
+    </worldbody></mujoco>"""
+    after_edit = ctx.run_after_tool(
+        "edit_xml",
+        {"old_text": "a", "new_text": "b"},
+        {"ok": True},
+        {"xml": colliding_xml, "has_images": True},
+    )
+    assert any("analytical collision" in h for h in after_edit.get("advisory_hints", []))
+    assert after_edit["camera_sspace_order"]["left_to_right"] == ["left_box", "right_box"]
+
+    ver_enriched = ctx.run_after_verify(colliding_xml, {"compiled": True})
+    assert ver_enriched["camera_sspace_order"]["left_to_right"] == ["left_box", "right_box"]

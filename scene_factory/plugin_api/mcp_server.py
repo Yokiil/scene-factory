@@ -17,6 +17,7 @@ from ..core.assets import AssetCatalog
 from ..core.mjcf import FragmentCache, create_base_xml, merge_fragment
 from ..core.randomizer import randomize_xml
 from ..core.verifier import verify_mujoco_xml
+from ..spatial.geometry import analyze_xml_spatial
 
 
 _MCP_TOOLS: list[dict[str, Any]] = [
@@ -94,6 +95,23 @@ _MCP_TOOLS: list[dict[str, Any]] = [
                 "seed": {"type": "integer", "default": 42},
                 "xy_jitter_m": {"type": "number", "default": 0.08},
                 "yaw_jitter_deg": {"type": "number", "default": 25.0},
+            },
+        },
+    },
+    {
+        "name": "spatial_check_xml",
+        "description": (
+            "Run zero-render analytical SE(3) + 3D OBB/SAT collision, support/floating, and "
+            "camera-frame S-Space (horizontal/vertical/distance) checks directly on a MuJoCo XML."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["xml"],
+            "properties": {
+                "xml": {"type": "string"},
+                "collision_tol_m": {"type": "number", "default": 0.003},
+                "floating_tol_m": {"type": "number", "default": 0.015},
+                "crosscheck_mujoco": {"type": "boolean", "default": False},
             },
         },
     },
@@ -190,6 +208,15 @@ class MCPServer:
                         ],
                     },
                 )
+
+            if name == "spatial_check_xml":
+                analysis = analyze_xml_spatial(
+                    str(args["xml"]),
+                    collision_tol_m=float(args.get("collision_tol_m", 0.003)),
+                    floating_tol_m=float(args.get("floating_tol_m", 0.015)),
+                    crosscheck_mujoco=bool(args.get("crosscheck_mujoco", False)),
+                )
+                return self._tool_ok(req_id, analysis.to_dict())
 
             return self._err(req_id, -32602, f"unknown tool: {name!r}")
         except Exception as exc:

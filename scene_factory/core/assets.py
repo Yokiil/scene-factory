@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,10 +58,20 @@ _QUERY_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def default_assets_dir() -> Path:
-    """Resolve `data/assets` from the repository or installed package."""
+    """Resolve `data/assets` from env override, source checkout, or installed wheel."""
+    env_dir = os.environ.get("SCENE_FACTORY_ASSETS_DIR", "").strip()
+    if env_dir:
+        env_path = Path(env_dir)
+        if (env_path / "registry.jsonl").is_file():
+            return env_path
     here = Path(__file__).resolve()
-    for parent in here.parents:
-        candidate = parent / "data" / "assets"
+    candidates = [
+        *(parent / "data" / "assets" for parent in here.parents),
+        Path(sys.prefix) / "share" / "scene-factory" / "data" / "assets",
+        Path(sys.base_prefix) / "share" / "scene-factory" / "data" / "assets",
+        *(parent / "share" / "scene-factory" / "data" / "assets" for parent in here.parents),
+    ]
+    for candidate in candidates:
         if (candidate / "registry.jsonl").is_file():
             return candidate
     raise FileNotFoundError("could not locate data/assets/registry.jsonl")

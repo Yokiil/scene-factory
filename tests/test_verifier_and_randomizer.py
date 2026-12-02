@@ -118,3 +118,38 @@ def test_randomize_xml_uses_single_compile_and_is_deterministic() -> None:
     assert [v.xml_sha256 for v in v1] == [v.xml_sha256 for v in v2]
     assert len({v.xml_sha256 for v in v1}) == 4
     assert all(v.max_penetration_m <= 0.01 for v in v1)
+
+
+def test_randomize_xml_strips_conflicting_euler_and_keeps_tabletop_bounds() -> None:
+    euler_table_xml = """<mujoco model="euler_rand">
+      <compiler angle="degree"/>
+      <worldbody>
+        <geom type="plane" pos="0 0 0" size="3 3 0.05"/>
+        <body name="small_table" pos="0 0 0.375" euler="0 0 35">
+          <geom type="box" size="0.18 0.14 0.375"/>
+        </body>
+        <body name="edge_cup" pos="0.08 0.05 0.802" euler="0 0 35">
+          <freejoint/>
+          <geom type="cylinder" size="0.035 0.05" mass="0.25"/>
+        </body>
+      </worldbody>
+    </mujoco>"""
+    variants, _ = randomize_xml(
+        euler_table_xml,
+        count=6,
+        seed=7,
+        xy_jitter_m=0.18,  # Larger than table half-width so unconstrained jitter would fall off!
+        yaw_jitter_deg=30.0,
+        max_attempts=64,
+    )
+    assert len(variants) == 6
+    for v in variants:
+        # Must not contain both euler= and quat= on edge_cup
+        assert 'name="edge_cup"' in v.xml
+        cup_line = next(line for line in v.xml.splitlines() if 'name="edge_cup"' in line)
+        assert "euler=" not in cup_line and "quat=" in cup_line
+        rep = verify_mujoco_xml(v.xml, settle_steps=80, render=False)
+        if rep.error is None:  # When MuJoCo is installed in the test environment
+            assert rep.compiled is True
+            assert rep.settled_stable is True
+            assert rep.fallen_bodies == []

@@ -1,7 +1,7 @@
 {
   "mode": "auto",
-  "base_url": "https://sshzyu.com",
-  "model": "gpt-5.6-sol",
+  "base_url": "https://api.openai.com/v1",
+  "model": "gpt-4.1",
   "api_key_env": "SCENE_FACTORY_LLM_API_KEY",
   "timeout_seconds": 120,
   "keyword_fast_path": false,
