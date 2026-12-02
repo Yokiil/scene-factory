@@ -23,7 +23,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install dev dependencies
-        run: python -m pip install wheel -e ".[dev]"
+        run: python -m pip install "setuptools>=69" wheel -e ".[dev]"
       - name: Ruff
         run: python -m ruff check scene_factory tests
       - name: Compile
