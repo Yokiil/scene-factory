@@ -104,18 +104,18 @@ def euler_xyz_to_mat3(euler: Vec3, *, degrees: bool = True) -> Mat3:
     return _mat_mul(_mat_mul(mx, my), mz)
 
 
-def _element_rotation(elem: ET.Element, *, angle_degrees: bool) -> Mat3:
-    if "quat" in elem.attrib:
-        vals = [float(v) for v in elem.attrib["quat"].split()]
+def _rotation_from_attrib(attrib: dict[str, str], *, angle_degrees: bool) -> Mat3:
+    if "quat" in attrib:
+        vals = [float(v) for v in attrib["quat"].split()]
         if len(vals) != 4:
-            raise ValueError(f"invalid quat: {elem.attrib['quat']!r}")
+            raise ValueError(f"invalid quat: {attrib['quat']!r}")
         return quat_wxyz_to_mat3((vals[0], vals[1], vals[2], vals[3]))
-    if "euler" in elem.attrib:
-        return euler_xyz_to_mat3(_vec3(elem.attrib["euler"]), degrees=angle_degrees)
-    if "axisangle" in elem.attrib:
-        vals = [float(v) for v in elem.attrib["axisangle"].split()]
+    if "euler" in attrib:
+        return euler_xyz_to_mat3(_vec3(attrib["euler"]), degrees=angle_degrees)
+    if "axisangle" in attrib:
+        vals = [float(v) for v in attrib["axisangle"].split()]
         if len(vals) != 4:
-            raise ValueError(f"invalid axisangle: {elem.attrib['axisangle']!r}")
+            raise ValueError(f"invalid axisangle: {attrib['axisangle']!r}")
         ax = (vals[0], vals[1], vals[2])
         an = _norm(ax)
         if an <= 0:
@@ -125,6 +125,10 @@ def _element_rotation(elem: ET.Element, *, angle_degrees: bool) -> Mat3:
         s = math.sin(half) / an
         return quat_wxyz_to_mat3((math.cos(half), ax[0] * s, ax[1] * s, ax[2] * s))
     return _EYE
+
+
+def _element_rotation(elem: ET.Element, *, angle_degrees: bool) -> Mat3:
+    return _rotation_from_attrib(elem.attrib, angle_degrees=angle_degrees)
 
 
 @dataclass(frozen=True)
@@ -300,17 +304,70 @@ def _mesh_bounds_map(root: ET.Element) -> dict[str, tuple[Vec3, Vec3]]:
     return bounds
 
 
-def _geom_local_box(
-    geom: ET.Element, mesh_bounds: dict[str, tuple[Vec3, Vec3]]
+def _parse_geom_defaults(root: ET.Element) -> dict[str, dict[str, str]]:
+    """Resolve MuJoCo `<default>` class hierarchy into `{class_name: merged_geom_attrib}`."""
+    classes: dict[str, dict[str, str]] = {"main": {}}
+
+    def _visit(def_elem: ET.Element, inherited: dict[str, str], is_root: bool) -> None:
+        cname = def_elem.attrib.get("class") or ("main" if is_root else "")
+        merged = dict(inherited)
+        for g in def_elem.findall("geom"):
+            merged.update(g.attrib)
+        if cname:
+            if cname in classes and is_root:
+                classes[cname].update(merged)
+                merged = dict(classes[cname])
+            else:
+                classes[cname] = merged
+        for sub in def_elem.findall("default"):
+            _visit(sub, merged, False)
+
+    for top_def in root.findall("default"):
+        _visit(top_def, classes["main"], True)
+    return classes
+
+
+def geom_contains_xy(og: GeomOBB, cx: float, cy: float, pad_m: float = 0.0) -> tuple[bool, float]:
+    """Check whether `(cx, cy)` lies inside `og`'s horizontal footprint and return `(inside, top_z)`."""
+    ax, ay, az = _mat_cols(og.rotation)
+    if abs(az[2]) > 0.98:
+        dx = cx - og.center[0]
+        dy = cy - og.center[1]
+        lx = abs(dx * ax[0] + dy * ax[1])
+        ly = abs(dx * ay[0] + dy * ay[1])
+        inside = lx <= og.half_extents[0] + pad_m and ly <= og.half_extents[1] + pad_m
+        top_z = og.center[2] + abs(az[2]) * og.half_extents[2]
+        return inside, top_z
+    o_min, o_max = og.aabb()
+    inside = (o_min[0] - pad_m <= cx <= o_max[0] + pad_m) and (o_min[1] - pad_m <= cy <= o_max[1] + pad_m)
+    return inside, o_max[2]
+
+
+def _geom_local_box_from_attrib(
+    attrib: dict[str, str], mesh_bounds: dict[str, tuple[Vec3, Vec3]]
 ) -> tuple[Vec3, Vec3] | None:
-    gtype = geom.attrib.get("type", "sphere" if "size" in geom.attrib and len(geom.attrib["size"].split()) == 1 else "box").lower()
+    gtype = attrib.get(
+        "type",
+        "sphere" if "size" in attrib and len(attrib["size"].split()) == 1 else "box",
+    ).lower()
     if gtype == "plane":
         return None
     if gtype == "mesh":
-        mname = geom.attrib.get("mesh", "")
+        mname = attrib.get("mesh", "")
         return mesh_bounds.get(mname)
-    sizes = [float(v) for v in geom.attrib.get("size", "").split()]
-    if gtype == "box" and len(sizes) >= 3:
+    sizes = [float(v) for v in attrib.get("size", "").split()]
+    if "fromto" in attrib:
+        ft = [float(v) for v in attrib["fromto"].split()]
+        if len(ft) == 6:
+            p1, p2 = (ft[0], ft[1], ft[2]), (ft[3], ft[4], ft[5])
+            mid = ((p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0, (p1[2] + p2[2]) / 2.0)
+            r = sizes[0] if sizes else 0.02
+            pad = r if gtype == "capsule" else 0.0
+            hx = abs(p2[0] - p1[0]) / 2.0 + r + pad
+            hy = abs(p2[1] - p1[1]) / 2.0 + r + pad
+            hz = abs(p2[2] - p1[2]) / 2.0 + r + pad
+            return mid, (hx, hy, hz)
+    if gtype in {"box", "ellipsoid"} and len(sizes) >= 3:
         return (0.0, 0.0, 0.0), (sizes[0], sizes[1], sizes[2])
     if gtype == "sphere" and len(sizes) >= 1:
         r = sizes[0]
@@ -323,7 +380,15 @@ def _geom_local_box(
         return (0.0, 0.0, 0.0), (r, r, hh + r)
     if len(sizes) >= 3:
         return (0.0, 0.0, 0.0), (sizes[0], sizes[1], sizes[2])
+    if len(sizes) == 2:
+        return (0.0, 0.0, 0.0), (sizes[0], sizes[0], sizes[1])
     return None
+
+
+def _geom_local_box(
+    geom: ET.Element, mesh_bounds: dict[str, tuple[Vec3, Vec3]]
+) -> tuple[Vec3, Vec3] | None:
+    return _geom_local_box_from_attrib(geom.attrib, mesh_bounds)
 
 
 def _camera_frame(root: ET.Element) -> tuple[Vec3, Vec3, Vec3, Vec3]:
@@ -399,29 +464,87 @@ def analyze_xml_spatial(
         angle_degrees = False
 
     mesh_bounds = _mesh_bounds_map(root)
+    geom_defaults = _parse_geom_defaults(root)
     world = root.find("worldbody")
     if world is None:
         raise ValueError("MuJoCo XML has no <worldbody>")
 
+    def _effective_geom_attrib(geom: ET.Element, active_class: str) -> dict[str, str]:
+        gclass = geom.attrib.get("class") or active_class
+        return {**geom_defaults.get("main", {}), **geom_defaults.get(gclass, {}), **geom.attrib}
+
     floor_z: float | None = None
-    for geom in world.findall("geom"):
-        if geom.attrib.get("type", "").lower() == "plane":
-            floor_z = _vec3(geom.attrib.get("pos"))[2]
-            break
+    world_geoms: list[GeomOBB] = []
+    for gi, geom in enumerate(world.findall("geom")):
+        eff = _effective_geom_attrib(geom, "main")
+        gtype = eff.get("type", "").lower()
+        if gtype == "plane":
+            if floor_z is None:
+                floor_z = _vec3(eff.get("pos"))[2]
+            continue
+        if eff.get("contype") == "0" and eff.get("conaffinity") == "0":
+            continue
+        local_box = _geom_local_box_from_attrib(eff, mesh_bounds)
+        if local_box is None:
+            continue
+        offset, half = local_box
+        gpos_local = _vec3(eff.get("pos"))
+        grot_local = _rotation_from_attrib(eff, angle_degrees=angle_degrees)
+        gcenter = _add(gpos_local, _mat_vec(grot_local, offset))
+        world_geoms.append(
+            GeomOBB(
+                name=eff.get("name") or f"world_geom_{gi}",
+                body_name="_world_static",
+                geom_type=eff.get("type", "box").lower(),
+                center=gcenter,
+                rotation=grot_local,
+                half_extents=half,
+            )
+        )
 
     bodies: dict[str, BodyGeometry] = {}
+    if world_geoms:
+        w_aabbs = [g.aabb() for g in world_geoms]
+        w_min = (
+            min(box[0][0] for box in w_aabbs),
+            min(box[0][1] for box in w_aabbs),
+            min(box[0][2] for box in w_aabbs),
+        )
+        w_max = (
+            max(box[1][0] for box in w_aabbs),
+            max(box[1][1] for box in w_aabbs),
+            max(box[1][2] for box in w_aabbs),
+        )
+        w_center = ((w_min[0] + w_max[0]) / 2.0, (w_min[1] + w_max[1]) / 2.0, (w_min[2] + w_max[2]) / 2.0)
+        w_half = ((w_max[0] - w_min[0]) / 2.0, (w_max[1] - w_min[1]) / 2.0, (w_max[2] - w_min[2]) / 2.0)
+        bodies["_world_static"] = BodyGeometry(
+            name="_world_static",
+            parent=None,
+            depth=0,
+            local_pos=(0.0, 0.0, 0.0),
+            world_pos=(0.0, 0.0, 0.0),
+            world_center=w_center,
+            world_rotation=_EYE,
+            aabb_min=w_min,
+            aabb_max=w_max,
+            aabb_half_extents=w_half,
+            dynamic=False,
+            geoms=tuple(world_geoms),
+        )
 
     def _walk(
         node: ET.Element,
         parent_name: str | None,
         parent_pos: Vec3,
         parent_rot: Mat3,
+        active_class: str,
         depth: int,
         counter: list[int],
     ) -> None:
         for child in node.findall("body"):
             counter[0] += 1
             bname = child.attrib.get("name") or f"body_{counter[0]}"
+            body_class = child.attrib.get("childclass") or active_class
             lpos = _vec3(child.attrib.get("pos"))
             lrot = _element_rotation(child, angle_degrees=angle_degrees)
             wpos = _add(parent_pos, _mat_vec(parent_rot, lpos))
@@ -430,21 +553,22 @@ def analyze_xml_spatial(
 
             geoms: list[GeomOBB] = []
             for gi, geom in enumerate(child.findall("geom")):
-                if geom.attrib.get("contype") == "0" and geom.attrib.get("conaffinity") == "0":
+                eff = _effective_geom_attrib(geom, body_class)
+                if eff.get("contype") == "0" and eff.get("conaffinity") == "0":
                     continue
-                local_box = _geom_local_box(geom, mesh_bounds)
+                local_box = _geom_local_box_from_attrib(eff, mesh_bounds)
                 if local_box is None:
                     continue
                 offset, half = local_box
-                gpos_local = _vec3(geom.attrib.get("pos"))
-                grot_local = _element_rotation(geom, angle_degrees=angle_degrees)
+                gpos_local = _vec3(eff.get("pos"))
+                grot_local = _rotation_from_attrib(eff, angle_degrees=angle_degrees)
                 grot_world = _mat_mul(wrot, grot_local)
                 gcenter = _add(wpos, _mat_vec(wrot, _add(gpos_local, _mat_vec(grot_local, offset))))
                 geoms.append(
                     GeomOBB(
-                        name=geom.attrib.get("name") or f"{bname}_geom_{gi}",
+                        name=eff.get("name") or f"{bname}_geom_{gi}",
                         body_name=bname,
-                        geom_type=geom.attrib.get("type", "box").lower(),
+                        geom_type=eff.get("type", "box").lower(),
                         center=gcenter,
                         rotation=grot_world,
                         half_extents=half,
@@ -491,9 +615,9 @@ def analyze_xml_spatial(
                 dynamic=dynamic,
                 geoms=tuple(geoms),
             )
-            _walk(child, bname, wpos, wrot, depth + 1, counter)
+            _walk(child, bname, wpos, wrot, body_class, depth + 1, counter)
 
-    _walk(world, None, (0.0, 0.0, 0.0), _EYE, 0, [0])
+    _walk(world, None, (0.0, 0.0, 0.0), _EYE, "main", 0, [0])
 
     mj_dists = _mujoco_pair_distances(xml) if crosscheck_mujoco else None
 
@@ -554,12 +678,12 @@ def analyze_xml_spatial(
             if other_name == bname or not other.geoms:
                 continue
             for og in other.geoms:
-                o_min, o_max = og.aabb()
-                if o_min[0] <= cx <= o_max[0] and o_min[1] <= cy <= o_max[1]:
-                    gap = bottom_z - o_max[2]
+                inside_xy, top_z = geom_contains_xy(og, cx, cy, pad_m=0.002)
+                if inside_xy:
+                    gap = bottom_z - top_z
                     if gap >= -collision_tol_m and gap < best_gap:
                         best_gap = gap
-                        best_supporter = other_name
+                        best_supporter = og.name if other_name == "_world_static" else other_name
         entry = {
             "body": bname,
             "supporter": best_supporter,

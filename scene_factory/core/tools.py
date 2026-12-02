@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .assets import AssetCatalog
 from .mjcf import (
@@ -155,11 +155,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+NAKED_EDIT_TOOLS: tuple[str, ...] = ("write_xml", "edit_xml")
+
+
 @dataclass
 class SceneWorkspace:
     """Mutable working XML and latest verification/randomization artifacts for one run."""
 
     xml: str = field(default_factory=create_base_xml)
+    modified: bool = False
     render_root: Path | None = None
     verify_count: int = 0
     last_verification: VerificationReport | None = None
@@ -173,17 +177,30 @@ class SceneToolbox:
         self,
         catalog: AssetCatalog | None = None,
         workspace: SceneWorkspace | None = None,
+        *,
+        allowed_tools: Sequence[str] | None = None,
     ) -> None:
         self.catalog = catalog or AssetCatalog()
         self.fragments = FragmentCache(self.catalog)
         self.workspace = workspace or SceneWorkspace()
+        all_names = {s["function"]["name"] for s in TOOL_SCHEMAS}
+        if allowed_tools is not None:
+            unknown = set(allowed_tools) - all_names
+            if unknown:
+                raise ValueError(f"unknown allowed_tools: {sorted(unknown)}")
+            self._allowed = tuple(allowed_tools)
+        else:
+            self._allowed = tuple(s["function"]["name"] for s in TOOL_SCHEMAS)
 
     @property
     def schemas(self) -> list[dict[str, Any]]:
-        return TOOL_SCHEMAS
+        allowed_set = set(self._allowed)
+        return [s for s in TOOL_SCHEMAS if s["function"]["name"] in allowed_set]
 
     def execute(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Run one tool call. Returns `(json_result, rendered_images_for_vlm)`."""
+        if name not in self._allowed:
+            return {"ok": False, "error": f"tool {name!r} is not enabled in current mode"}, []
         try:
             if name == "search_assets":
                 matches = self.catalog.search(
@@ -219,6 +236,7 @@ class SceneToolbox:
                     enable_multiccd=detailed,
                     replace_existing=True,
                 )
+                self.workspace.modified = True
                 summary = inspect_xml_summary(self.workspace.xml)
                 return {
                     "ok": True,
@@ -232,6 +250,7 @@ class SceneToolbox:
             if name == "write_xml":
                 xml = str(arguments["xml"])
                 self.workspace.xml = xml
+                self.workspace.modified = True
                 summary = inspect_xml_summary(xml)
                 return {"ok": True, "summary": summary}, []
 
@@ -242,6 +261,7 @@ class SceneToolbox:
                     str(arguments["new_text"]),
                 )
                 self.workspace.xml = updated
+                self.workspace.modified = True
                 summary = inspect_xml_summary(updated)
                 return {"ok": True, "summary": summary}, []
 

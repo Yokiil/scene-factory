@@ -6,11 +6,15 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import ssl
+import time
 from dataclasses import dataclass, field
+from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -50,11 +54,17 @@ class LLMConfig:
     timeout_seconds: float = 90.0
     temperature: float = 0.2
     ca_bundle: str = ""
+    max_retries: int = 4
 
     @property
     def endpoint(self) -> str:
         base = self.base_url.rstrip("/")
-        return base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        if base.endswith("/chat/completions"):
+            return base
+        path = urlsplit(base).path.rstrip("/")
+        if path == "":
+            return f"{base}/v1/chat/completions"
+        return f"{base}/chat/completions"
 
 
 def load_llm_config(config_path: str | Path | None = None) -> LLMConfig:
@@ -132,29 +142,43 @@ class LLMClient:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "SceneFactory/0.2",
+        }
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
 
-        req = Request(
-            self.config.endpoint,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         ctx = (
             ssl.create_default_context(cafile=self.config.ca_bundle)
             if self.config.ca_bundle and self.config.ca_bundle.lower() not in {"system", "certifi"}
             else None
         )
-        try:
-            with urlopen(req, timeout=self.config.timeout_seconds, context=ctx) as resp:
-                decoded = json.loads(resp.read().decode("utf-8"))
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:500]
-            raise RuntimeError(f"LLM HTTP {exc.code}: {detail}") from exc
-        except (URLError, TimeoutError, OSError) as exc:
-            raise RuntimeError(f"LLM request failed: {exc}") from exc
+        attempts = max(1, int(self.config.max_retries) + 1)
+        decoded: dict[str, Any] | None = None
+        for attempt in range(attempts):
+            req = Request(self.config.endpoint, data=body_bytes, headers=headers, method="POST")
+            try:
+                with urlopen(req, timeout=self.config.timeout_seconds, context=ctx) as resp:
+                    decoded = json.loads(resp.read().decode("utf-8"))
+                break
+            except HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:500]
+                detail = re.sub(r"sk-[A-Za-z0-9_-]{12,}", "sk-***", detail)
+                transient_proxy_400 = exc.code == 400 and (
+                    "WorkBuddy" in detail or "对话地址无效" in detail
+                )
+                if (exc.code in {429, 500, 502, 503, 504} or transient_proxy_400) and attempt + 1 < attempts:
+                    time.sleep(min(8.0, 1.5 * (2**attempt)))
+                    continue
+                raise RuntimeError(f"LLM HTTP {exc.code}: {detail}") from exc
+            except (URLError, TimeoutError, RemoteDisconnected, IncompleteRead, OSError) as exc:
+                if attempt + 1 < attempts:
+                    time.sleep(min(8.0, 1.5 * (2**attempt)))
+                    continue
+                raise RuntimeError(f"LLM request failed: {exc}") from exc
+        assert decoded is not None
 
         choice = decoded["choices"][0]
         msg = choice["message"]

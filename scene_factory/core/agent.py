@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -19,7 +20,7 @@ from .assets import AssetCatalog
 from .llm import ChatModel, image_to_data_url
 from .mjcf import write_xml_atomic
 from .randomizer import RandomizedVariant, randomize_xml
-from .tools import SceneToolbox, SceneWorkspace
+from .tools import NAKED_EDIT_TOOLS, SceneToolbox, SceneWorkspace
 from .trace import AgentTrace, describe_image_file
 from .verifier import VerificationReport, verify_mujoco_xml
 
@@ -37,6 +38,17 @@ You have full agency over how to construct the scene:
 diagnose the cause and refine the XML yourself before finishing.
 - When you are satisfied with the verified XML, reply concisely summarizing the final scene."""
 
+_NAKED_SYSTEM_PROMPT = """\
+You are an autonomous 3D scene authoring agent. Produce a complete, valid MuJoCo MJCF XML \
+(`<mujoco>...</mujoco>`) matching the user's description and optional reference image(s), \
+including a floor plane, static support furniture, and movable objects (`<freejoint/>`) as appropriate.
+
+You only have basic file-editing tools (`write_xml` and `edit_xml`) and no external simulator or \
+verification tool. Write the complete XML via `write_xml` (and optionally refine it via `edit_xml`), \
+then reply concisely when finished."""
+
+_INLINE_MUJOCO_RE = re.compile(r"(<mujoco\b[\s\S]*?</mujoco>)", re.IGNORECASE)
+
 
 @dataclass
 class AgentResult:
@@ -47,10 +59,13 @@ class AgentResult:
     variants: list[RandomizedVariant] = field(default_factory=list)
     final_message: str = ""
     output_dir: Path | None = None
+    wrote_xml: bool = False
 
 
 class SceneAgent:
     """Thin, transparent multi-turn VLM/LLM loop over MuJoCo XML tools."""
+
+    MODES = ("full", "naked")
 
     def __init__(
         self,
@@ -59,13 +74,23 @@ class SceneAgent:
         catalog: AssetCatalog | None = None,
         cordis: CordisContext | None = None,
         max_turns: int = 12,
+        mode: str = "full",
+        allowed_tools: Sequence[str] | None = None,
     ) -> None:
         if max_turns < 1:
             raise ValueError("max_turns must be >= 1")
+        if mode not in self.MODES:
+            raise ValueError(f"mode must be one of {self.MODES}, got {mode!r}")
         self.model = model
         self.catalog = catalog or AssetCatalog()
         self.cordis = cordis or CordisContext()
         self.max_turns = int(max_turns)
+        self.mode = mode
+        self.allowed_tools = (
+            tuple(allowed_tools)
+            if allowed_tools is not None
+            else (NAKED_EDIT_TOOLS if mode == "naked" else None)
+        )
 
     def run(
         self,
@@ -82,14 +107,21 @@ class SceneAgent:
             out_dir.mkdir(parents=True, exist_ok=True)
 
         workspace = SceneWorkspace(render_root=(out_dir / "renders") if out_dir else None)
-        toolbox = SceneToolbox(catalog=self.catalog, workspace=workspace)
+        toolbox = SceneToolbox(
+            catalog=self.catalog,
+            workspace=workspace,
+            allowed_tools=self.allowed_tools,
+        )
+        exposed_tool_names = [s["function"]["name"] for s in toolbox.schemas]
 
         state: dict[str, Any] = {
             "prompt": prompt,
             "has_images": bool(images),
+            "mode": self.mode,
             "turn": 0,
         }
-        prompt_parts = [_BASE_SYSTEM_PROMPT, *self.cordis.collect_prompt_sections(state)]
+        base_prompt = _NAKED_SYSTEM_PROMPT if self.mode == "naked" else _BASE_SYSTEM_PROMPT
+        prompt_parts = [base_prompt, *self.cordis.collect_prompt_sections(state)]
         system_prompt = "\n\n".join(prompt_parts)
 
         # Build live multimodal user message AND lightweight trace-safe record.
@@ -110,6 +142,8 @@ class SceneAgent:
         trace = AgentTrace(
             prompt=prompt,
             model=self.model.model,
+            agent_mode=self.mode,
+            exposed_tools=exposed_tool_names,
             input_images=input_image_meta,
             cordis_plugins=self.cordis.snapshot(),
             messages=[
@@ -127,11 +161,14 @@ class SceneAgent:
                 trace.model = response.model
             trace.add_usage(response.usage)
 
-            assistant_msg: dict[str, Any] = {"role": "assistant", "content": response.content}
+            live_asst: dict[str, Any] = {"role": "assistant", "content": response.content}
+            trace_asst: dict[str, Any] = {"role": "assistant", "content": response.content}
             if response.reasoning:
-                assistant_msg["reasoning"] = response.reasoning
+                # Reasoning models (e.g. DeepSeek) require `reasoning_content` echoed in follow-up turns.
+                live_asst["reasoning_content"] = response.reasoning
+                trace_asst["reasoning"] = response.reasoning
             if response.tool_calls:
-                assistant_msg["tool_calls"] = [
+                serialized_calls = [
                     {
                         "id": tc.id,
                         "type": "function",
@@ -142,8 +179,10 @@ class SceneAgent:
                     }
                     for tc in response.tool_calls
                 ]
-            live_messages.append(assistant_msg)
-            trace.messages.append(assistant_msg)
+                live_asst["tool_calls"] = serialized_calls
+                trace_asst["tool_calls"] = serialized_calls
+            live_messages.append(live_asst)
+            trace.messages.append(trace_asst)
 
             if not response.tool_calls:
                 final_message = response.content
@@ -172,7 +211,21 @@ class SceneAgent:
                 rendered_for_turn.extend(imgs)
 
             # Feed rendered MuJoCo views back to the VLM for genuine visual self-correction.
+            # Compact superseded verify_xml base64 renders in `live_messages` so multi-turn
+            # HTTP payloads stay small while `trace.messages` retains all `image_ref` pointers.
             if rendered_for_turn:
+                for prev_msg in live_messages:
+                    prev_content = prev_msg.get("content")
+                    if (
+                        prev_msg.get("role") == "user"
+                        and isinstance(prev_content, list)
+                        and prev_content
+                        and isinstance(prev_content[0], dict)
+                        and str(prev_content[0].get("text", "")).startswith("Rendered MuJoCo views from verify_xml")
+                    ):
+                        prev_msg["content"] = [
+                            p for p in prev_content if isinstance(p, dict) and p.get("type") == "text"
+                        ]
                 live_obs: list[dict[str, Any]] = [
                     {"type": "text", "text": f"Rendered MuJoCo views from verify_xml (turn {turn}):"}
                 ]
@@ -198,10 +251,23 @@ class SceneAgent:
                 live_messages.append({"role": "user", "content": live_obs})
                 trace.messages.append({"role": "user", "content": trace_obs})
 
-        xml = workspace.xml
+        wrote_xml = workspace.modified
+        if not wrote_xml and final_message:
+            match = _INLINE_MUJOCO_RE.search(final_message)
+            if match:
+                workspace.xml = match.group(1)
+                wrote_xml = True
+
+        xml = workspace.xml if wrote_xml else ""
         xml_sha = hashlib.sha256(xml.encode("utf-8")).hexdigest()
         verification = workspace.last_verification
-        if verify_final and (verification is None or verification.xml_sha256 != xml_sha):
+        if not wrote_xml:
+            verification = VerificationReport(
+                compiled=False,
+                xml_sha256=xml_sha,
+                error="Agent finished without writing any MuJoCo XML",
+            )
+        elif verify_final and (verification is None or verification.xml_sha256 != xml_sha):
             verification = verify_mujoco_xml(
                 xml,
                 render=True,
@@ -221,8 +287,9 @@ class SceneAgent:
         trace.fragment_cache = toolbox.fragments.stats()
 
         if out_dir:
-            xml_path = write_xml_atomic(out_dir / "scene.xml", xml)
-            trace.final_xml_path = str(xml_path.resolve())
+            if xml:
+                xml_path = write_xml_atomic(out_dir / "scene.xml", xml)
+                trace.final_xml_path = str(xml_path.resolve())
             if variants:
                 vdir = out_dir / "variants"
                 vdir.mkdir(parents=True, exist_ok=True)
@@ -238,4 +305,5 @@ class SceneAgent:
             variants=variants,
             final_message=final_message,
             output_dir=out_dir,
+            wrote_xml=wrote_xml,
         )

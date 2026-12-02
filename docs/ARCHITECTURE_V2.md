@@ -51,6 +51,7 @@ flowchart LR
 | `scene_factory/core/verifier.py` | 纯客观 MuJoCo 裁判（编译、静置位移/穿透/掉落检测、纯标准库多视角 PNG 渲染） |
 | `scene_factory/core/randomizer.py` | 面向任意 MuJoCo XML 的确定性 Random 布局与物理参数变体（原地 `MjModel` patch 免重复编译） |
 | `scene_factory/core/trace.py` | 后训练 Trace 录制与 `export_sft_jsonl` 导出 |
+| `scene_factory/core/eval_baseline.py` | 纯 LLM 裸跑（仅 `write_xml`/`edit_xml`）vs 插件/自纠模式的碰撞率与几何合理性 12 题评测基准 |
 | `scene_factory/cordis/kernel.py` | Cordis 风格可逆插件微内核（`Context` / `PluginScope` / LIFO `effect` 卸载） |
 | `scene_factory/cordis/loader.py` | 从 `config/cordis.toml` 或 `.json` 装载/退出插件 |
 | `scene_factory/cordis/plugins/` | 可选插件示例：`prompt_hints.py`（提示引导）、`xml_guard.py`（技术安全护栏） |

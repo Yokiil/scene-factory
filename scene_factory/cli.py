@@ -16,6 +16,7 @@ from .core import (
     export_sft_jsonl,
     load_llm_config,
     randomize_xml,
+    run_baseline_evaluation,
     verify_mujoco_xml,
 )
 from .core.mjcf import write_xml_atomic
@@ -42,11 +43,39 @@ def _build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--image", action="append", default=[], help="Reference image path (repeatable).")
     gen.add_argument("--output", type=Path, required=True, help="Output directory for scene.xml, renders, trace.json.")
     gen.add_argument("--max-turns", type=int, default=12)
+    gen.add_argument(
+        "--mode",
+        choices=["full", "naked"],
+        default="full",
+        help="Tool exposure mode: 'naked' exposes only write_xml/edit_xml without simulator feedback.",
+    )
     gen.add_argument("--randomize", type=int, default=0, help="Also emit N random layout variants.")
     gen.add_argument("--seed", type=int, default=42)
     gen.add_argument("--cordis", type=Path, help="Cordis plugin config (.toml or .json).")
     gen.add_argument("--no-plugins", action="store_true", help="Disable all Cordis plugins (naked LLM baseline).")
     gen.add_argument("--llm-config", type=Path, help="Optional config/llm.json override.")
+
+    ev = sub.add_parser(
+        "eval-baseline",
+        help="Evaluate direct generation collision rate & geometric layout plausibility across 16 tasks (4 tiers).",
+    )
+    ev.add_argument("--output", type=Path, required=True, help="Directory for summary.json, REPORT.md, and cases/.")
+    ev.add_argument("--mode", choices=["naked", "full"], default="naked")
+    ev.add_argument(
+        "--with-plugins",
+        action="store_true",
+        help="Enable Cordis plugins during evaluation (default for eval-baseline is pure --no-plugins).",
+    )
+    ev.add_argument("--cordis", type=Path, help="Cordis plugin config path (default: config/cordis.toml).")
+    ev.add_argument(
+        "--tier",
+        choices=["all", "tier1_tabletop", "tier2_nested_stack", "tier3_image_text", "tier4_stress_clutter"],
+        default="all",
+    )
+    ev.add_argument("--limit", type=int, help="Evaluate only the first N selected cases.")
+    ev.add_argument("--max-turns", type=int, help="Max agent turns per case (default: 6 for naked, 14 for full).")
+    ev.add_argument("--workers", type=int, default=4, help="Concurrent LLM evaluation workers.")
+    ev.add_argument("--llm-config", type=Path, help="Optional config/llm.json override.")
 
     ver = sub.add_parser("verify", help="Compile, settle, and render a MuJoCo XML file.")
     ver.add_argument("xml", type=Path, help="Path to MuJoCo XML file.")
@@ -196,13 +225,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(manifest, ensure_ascii=False, indent=2))
         return 0
 
+    if args.command == "eval-baseline":
+        catalog = AssetCatalog(args.assets) if args.assets else AssetCatalog()
+        cfg = load_llm_config(args.llm_config)
+        cordis_path = args.cordis or _default_cordis_path()
+        report = run_baseline_evaluation(
+            lambda: LLMClient(cfg),
+            args.output,
+            mode=args.mode,
+            cordis_config=cordis_path,
+            no_plugins=not args.with_plugins,
+            max_turns=args.max_turns or (6 if args.mode == "naked" else 14),
+            tier=args.tier,
+            limit=args.limit,
+            workers=args.workers,
+            catalog=catalog,
+        )
+        print(
+            json.dumps(
+                {
+                    "output_dir": str(args.output.resolve()),
+                    "report_md": str((args.output / "REPORT.md").resolve()),
+                    "model": report["model"],
+                    "mode": report["mode"],
+                    "cordis_plugins": report["cordis_plugins"],
+                    "exposed_tools": report["exposed_tools"],
+                    "overall": report["overall"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
     if args.command == "generate":
         catalog = AssetCatalog(args.assets) if args.assets else AssetCatalog()
         cordis = CordisContext()
         cordis_path = None if args.no_plugins else (args.cordis or _default_cordis_path())
         apply_cordis_config(cordis, cordis_path, disable_all=args.no_plugins)
         client = LLMClient(load_llm_config(args.llm_config))
-        agent = SceneAgent(client, catalog=catalog, cordis=cordis, max_turns=args.max_turns)
+        agent = SceneAgent(
+            client,
+            catalog=catalog,
+            cordis=cordis,
+            max_turns=args.max_turns,
+            mode=args.mode,
+        )
         result = agent.run(
             args.prompt,
             images=args.image,
@@ -214,6 +282,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             json.dumps(
                 {
                     "output_dir": str(result.output_dir),
+                    "mode": args.mode,
+                    "exposed_tools": result.trace.exposed_tools,
                     "xml_sha256": result.xml_sha256,
                     "compiled": result.verification.compiled,
                     "settled_stable": result.verification.settled_stable,
@@ -230,3 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser.print_help(sys.stderr)
     return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

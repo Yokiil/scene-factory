@@ -16,6 +16,7 @@ import math
 import os
 import struct
 import sys
+import threading
 import xml.etree.ElementTree as ET
 import zlib
 from dataclasses import asdict, dataclass, field
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 _GL_PROBE_CACHE: dict[tuple[int, str, str, str], str | None] = {}
+_GL_RENDER_LOCK = threading.Lock()
 
 
 def _configure_headless_gl_env() -> None:
@@ -292,39 +294,40 @@ def verify_mujoco_xml(
     renders: list[dict[str, Any]] = []
     render_error: str | None = None
     if render and finite:
-        try:
-            _ensure_offscreen_gl_context(mujoco)
-            render_xml, cam_names = _inject_render_cameras(xml, width, height)
-            rmodel = mujoco.MjModel.from_xml_string(render_xml)
-            rdata = mujoco.MjData(rmodel)
-            rdata.qpos[:] = data.qpos
-            rdata.qvel[:] = data.qvel
-            mujoco.mj_forward(rmodel, rdata)
-            renderer = mujoco.Renderer(rmodel, height=height, width=width)
+        with _GL_RENDER_LOCK:
             try:
-                out_dir = Path(render_dir) if render_dir else None
-                if out_dir:
-                    out_dir.mkdir(parents=True, exist_ok=True)
-                for cam_name in cam_names:
-                    renderer.update_scene(rdata, camera=cam_name)
-                    rgb = renderer.render()
-                    png_bytes = encode_png(rgb)
-                    item: dict[str, Any] = {
-                        "camera": cam_name,
-                        "width": width,
-                        "height": height,
-                        "sha256": hashlib.sha256(png_bytes).hexdigest(),
-                        "png_base64": base64.b64encode(png_bytes).decode("ascii"),
-                    }
+                _ensure_offscreen_gl_context(mujoco)
+                render_xml, cam_names = _inject_render_cameras(xml, width, height)
+                rmodel = mujoco.MjModel.from_xml_string(render_xml)
+                rdata = mujoco.MjData(rmodel)
+                rdata.qpos[:] = data.qpos
+                rdata.qvel[:] = data.qvel
+                mujoco.mj_forward(rmodel, rdata)
+                renderer = mujoco.Renderer(rmodel, height=height, width=width)
+                try:
+                    out_dir = Path(render_dir) if render_dir else None
                     if out_dir:
-                        img_path = out_dir / f"{cam_name}.png"
-                        img_path.write_bytes(png_bytes)
-                        item["path"] = str(img_path.resolve())
-                    renders.append(item)
-            finally:
-                renderer.close()
-        except Exception as exc:
-            render_error = f"{type(exc).__name__}: {exc}"
+                        out_dir.mkdir(parents=True, exist_ok=True)
+                    for cam_name in cam_names:
+                        renderer.update_scene(rdata, camera=cam_name)
+                        rgb = renderer.render()
+                        png_bytes = encode_png(rgb)
+                        item: dict[str, Any] = {
+                            "camera": cam_name,
+                            "width": width,
+                            "height": height,
+                            "sha256": hashlib.sha256(png_bytes).hexdigest(),
+                            "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+                        }
+                        if out_dir:
+                            img_path = out_dir / f"{cam_name}.png"
+                            img_path.write_bytes(png_bytes)
+                            item["path"] = str(img_path.resolve())
+                        renders.append(item)
+                finally:
+                    renderer.close()
+            except Exception as exc:
+                render_error = f"{type(exc).__name__}: {exc}"
 
     pen_ok = init_penetration <= penetration_tol_m and final_penetration <= penetration_tol_m
     stable = (

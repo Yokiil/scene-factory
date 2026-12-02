@@ -9,7 +9,7 @@ SceneFactory v2 从原先大而全的集成式框架彻底瘦身为**极简、�
 - **真 Agent，而非 Workflow**：不焊死 bad-case 拦截代码或硬枚举状态机，假设 LLM 具备规划与自纠能力，并将完整的多模态推理、工具调用、渲染图自查与物理裁判分数记录为可直接转 SFT/RL 的 `trace.json`；
 - **Cordis 插件治理约束准入与退出**：所有提示注入与技术护栏均通过 [`config/cordis.toml`](config/cordis.toml) 以可逆插件挂载，支持一键退出或 `--no-plugins` 跑裸模型基线，模型升级即可直接吃上红利。
 
-详细架构见 [`docs/ARCHITECTURE_V2.md`](docs/ARCHITECTURE_V2.md)。
+详细架构见 [`docs/ARCHITECTURE_V2.md`](docs/ARCHITECTURE_V2.md)，纯 LLM 裸跑与完整 Agent 的 96 场景碰撞率及几何布局合理性实测基线见 [`docs/BASELINE_EVALUATION.md`](docs/BASELINE_EVALUATION.md)。
 
 ---
 
@@ -37,10 +37,14 @@ scene-factory generate \
   --output outputs/table_mug_scene
 ```
 
-关闭全部 Cordis 引导/护栏插件，直接评测裸模型能力：
+关闭全部 Cordis 引导/护栏插件且仅暴露基础文件编辑工具（`write_xml` / `edit_xml`），评测纯 LLM 裸跑能力与 16 题 4 阶基准碰撞率/几何合理性：
 
 ```bash
-scene-factory generate --prompt "..." --no-plugins --output outputs/naked_baseline
+# 单场景纯 LLM 裸跑（无仿真判断工具、无提示注入）
+scene-factory generate --prompt "..." --mode naked --no-plugins --output outputs/naked_baseline
+
+# 批量评测 16 道 4 阶难度（基础桌面 / 堆叠与旋转 / 图文复刻 / 高密隔板与多级嵌套压力集）直接生成碰撞率与几何布局合理性
+scene-factory eval-baseline --mode naked --workers 4 --output outputs/eval_naked
 ```
 
 输出目录包含：`scene.xml`、`variants/variant_*.xml`、`renders/verify_*/cam_*.png` 与可转后训练的 `trace.json`。

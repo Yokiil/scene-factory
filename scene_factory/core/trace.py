@@ -25,6 +25,8 @@ class AgentTrace:
 
     prompt: str
     model: str
+    agent_mode: str = "full"
+    exposed_tools: list[str] = field(default_factory=list)
     input_images: list[dict[str, Any]] = field(default_factory=list)
     cordis_plugins: list[dict[str, Any]] = field(default_factory=list)
     messages: list[dict[str, Any]] = field(default_factory=list)
@@ -51,6 +53,8 @@ class AgentTrace:
             "trace_id": self.trace_id,
             "created_at": self.created_at,
             "model": self.model,
+            "agent_mode": self.agent_mode,
+            "exposed_tools": list(self.exposed_tools),
             "input": {"prompt": self.prompt, "images": list(self.input_images)},
             "cordis_plugins": list(self.cordis_plugins),
             "messages": list(self.messages),
