@@ -7,6 +7,15 @@ import { StudioViewport } from "/viewer.js";
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 const state = {
   xml: "",
   title: "",
@@ -160,7 +169,7 @@ function renderSpatialTab() {
       const card = document.createElement("div");
       card.className = "diag-card danger";
       const mj = pair.mujoco_signed_distance_m != null ? ` · MuJoCo=${(pair.mujoco_signed_distance_m * 1000).toFixed(1)}mm` : "";
-      card.innerHTML = `<strong>穿模：${pair.body_a} ↔ ${pair.body_b}</strong><span>depth ${(pair.penetration_m * 1000).toFixed(1)} mm${mj} · axis [${pair.separation_axis.map((x) => x.toFixed(2)).join(", ")}]</span>`;
+      card.innerHTML = `<strong>穿模：${escapeHtml(pair.body_a)} ↔ ${escapeHtml(pair.body_b)}</strong><span>depth ${(pair.penetration_m * 1000).toFixed(1)} mm${escapeHtml(mj)} · axis [${pair.separation_axis.map((x) => x.toFixed(2)).join(", ")}]</span>`;
       card.addEventListener("click", () => {
         viewport.focusBody(pair.body_a);
         selectBody(pair.body_a);
@@ -170,7 +179,7 @@ function renderSpatialTab() {
     for (const flt of flts) {
       const card = document.createElement("div");
       card.className = "diag-card warn";
-      card.innerHTML = `<strong>悬空：${flt.body}</strong><span>clearance ${(flt.clearance_m * 1000).toFixed(1)} mm above ${flt.supporter}</span>`;
+      card.innerHTML = `<strong>悬空：${escapeHtml(flt.body)}</strong><span>clearance ${(flt.clearance_m * 1000).toFixed(1)} mm above ${escapeHtml(flt.supporter)}</span>`;
       card.addEventListener("click", () => {
         viewport.focusBody(flt.body);
         selectBody(flt.body);
@@ -215,7 +224,7 @@ function renderSpatialTab() {
       collidedSet.has(b.name) ? `<span class="tag-mini bad">COL</span>` : "",
       floatingSet.has(b.name) ? `<span class="tag-mini flt">FLT</span>` : "",
     ].join("");
-    row.innerHTML = `<span class="tree-name">${indent}${b.name}</span><span class="tree-tags">${tags}</span>`;
+    row.innerHTML = `<span class="tree-name">${indent}${escapeHtml(b.name)}</span><span class="tree-tags">${tags}</span>`;
     row.addEventListener("click", () => {
       viewport.focusBody(b.name);
       selectBody(b.name);
@@ -263,15 +272,15 @@ function renderMuJoCoRenders() {
   gridEl.innerHTML = "";
   const renders = v.renders || [];
   if (!renders.length) {
-    gridEl.innerHTML = `<div class="empty-note">${v.render_error || "暂无离屏 MuJoCo 渲染图"}</div>`;
+    gridEl.innerHTML = `<div class="empty-note">${escapeHtml(v.render_error || "暂无离屏 MuJoCo 渲染图")}</div>`;
     return;
   }
   for (const item of renders) {
     const fig = document.createElement("figure");
     fig.className = "render-card";
     fig.innerHTML = `
-      <img src="${item.url}" alt="${item.camera}" />
-      <figcaption><span>${item.camera}</span><span>${item.width}×${item.height} · ${(item.sha256 || "").slice(0, 8)}</span></figcaption>
+      <img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.camera)}" />
+      <figcaption><span>${escapeHtml(item.camera)}</span><span>${Number(item.width)}×${Number(item.height)} · ${escapeHtml((item.sha256 || "").slice(0, 8))}</span></figcaption>
     `;
     gridEl.appendChild(fig);
   }
@@ -324,18 +333,19 @@ function renderTraceTab() {
       bodyHtml = texts;
       const imgs = msg.content.filter((p) => p.type === "image_ref" && p.url);
       if (imgs.length) {
-        thumbsHtml = `<div class="trace-thumbs">${imgs.map((i) => `<img src="${i.url}" alt="${i.camera || "view"}" />`).join("")}</div>`;
+        thumbsHtml = `<div class="trace-thumbs">${imgs.map((i) => `<img src="${escapeHtml(i.url)}" alt="${escapeHtml(i.camera || "view")}" />`).join("")}</div>`;
       }
     }
 
     if (msg.tool_calls && msg.tool_calls.length) {
-      toolsHtml = `<div class="trace-tools">${msg.tool_calls.map((tc) => `<span class="tool-chip">${tc.function.name}()</span>`).join("")}</div>`;
+      toolsHtml = `<div class="trace-tools">${msg.tool_calls.map((tc) => `<span class="tool-chip">${escapeHtml(tc.function.name)}()</span>`).join("")}</div>`;
     }
 
-    const label = msg.role === "tool" ? `TOOL · ${msg.name}` : msg.role.toUpperCase();
+    const label = msg.role === "tool" ? `TOOL · ${msg.name}` : String(msg.role || "").toUpperCase();
+    const roleClass = String(msg.role || "user").replace(/[^a-z0-9_-]/gi, "");
     step.innerHTML = `
-      <div class="trace-step-head"><span class="role-${msg.role}">${label}</span></div>
-      <div class="trace-body">${bodyHtml || "—"}</div>
+      <div class="trace-step-head"><span class="role-${roleClass}">${escapeHtml(label)}</span></div>
+      <div class="trace-body">${bodyHtml ? escapeHtml(bodyHtml) : "—"}</div>
       ${toolsHtml}
       ${thumbsHtml}
     `;
@@ -355,10 +365,10 @@ function renderVariantsTab() {
     btn.type = "button";
     btn.className = `variant-tile ${idx === state.activeVariantIdx ? "active" : ""}`;
     btn.innerHTML = `
-      ${v.thumb_url ? `<img src="${v.thumb_url}" alt="seed ${v.seed}" />` : ""}
+      ${v.thumb_url ? `<img src="${escapeHtml(v.thumb_url)}" alt="seed ${escapeHtml(v.seed)}" />` : ""}
       <div class="variant-tile-meta">
-        <strong>seed ${v.seed}</strong>
-        <small>pen ${(v.max_penetration_m * 1000).toFixed(1)}mm · ${v.xml_sha256.slice(0, 7)}</small>
+        <strong>seed ${escapeHtml(v.seed)}</strong>
+        <small>pen ${(v.max_penetration_m * 1000).toFixed(1)}mm · ${escapeHtml((v.xml_sha256 || "").slice(0, 7))}</small>
       </div>
     `;
     btn.addEventListener("click", async () => {
@@ -390,15 +400,15 @@ function renderCordisTab() {
     card.className = "cordis-card";
     card.innerHTML = `
       <div class="cordis-card-top">
-        <strong>${p.name}</strong>
-        <label class="toggle-switch" aria-label="切换插件 ${p.name}">
+        <strong>${escapeHtml(p.name)}</strong>
+        <label class="toggle-switch" aria-label="切换插件 ${escapeHtml(p.name)}">
           <input type="checkbox" ${p.enabled ? "checked" : ""} />
           <span class="toggle-track"></span>
         </label>
       </div>
-      <span class="cordis-kind">${p.kind}</span>
-      <p>${p.purpose || ""}</p>
-      <div class="cordis-exit">Model: ${p.added_for_model || "general"}<br/>Exit: ${p.exit_criteria || "—"}</div>
+      <span class="cordis-kind">${escapeHtml(p.kind)}</span>
+      <p>${escapeHtml(p.purpose || "")}</p>
+      <div class="cordis-exit">Model: ${escapeHtml(p.added_for_model || "general")}<br/>Exit: ${escapeHtml(p.exit_criteria || "—")}</div>
     `;
     const input = card.querySelector("input");
     input.addEventListener("change", async () => {
@@ -426,7 +436,7 @@ function renderRefImages() {
   state.refImages.forEach((url, idx) => {
     const div = document.createElement("div");
     div.className = "ref-thumb";
-    div.innerHTML = `<img src="${url}" alt="ref ${idx + 1}" /><button type="button" aria-label="移除">×</button>`;
+    div.innerHTML = `<img src="${escapeHtml(url)}" alt="ref ${idx + 1}" /><button type="button" aria-label="移除">×</button>`;
     div.querySelector("button").addEventListener("click", () => {
       state.refImages.splice(idx, 1);
       renderRefImages();

@@ -14,7 +14,7 @@ from .mjcf import FragmentCache, create_base_xml, inspect_xml_summary, merge_fra
 from .randomizer import RandomizedVariant, randomize_xml
 from .tools import NAKED_EDIT_TOOLS, SceneToolbox, SceneWorkspace
 from .trace import AgentTrace, export_sft_jsonl
-from .verifier import VerificationReport, encode_png, verify_mujoco_xml
+from .verifier import VerificationReport, encode_png, is_mujoco_available, verify_mujoco_xml
 
 __all__ = [
     "AgentResult",
@@ -40,6 +40,7 @@ __all__ = [
     "evaluate_scene_plausibility",
     "export_sft_jsonl",
     "inspect_xml_summary",
+    "is_mujoco_available",
     "load_llm_config",
     "merge_fragment",
     "randomize_xml",

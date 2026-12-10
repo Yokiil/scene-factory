@@ -318,6 +318,7 @@ class SceneToolbox:
                             "xml_sha256": v.xml_sha256,
                             "max_penetration_m": v.max_penetration_m,
                             "attempts_used": v.attempts_used,
+                            "valid": v.valid,
                         }
                         for v in variants
                     ],

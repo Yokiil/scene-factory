@@ -135,3 +135,21 @@ def test_extract_render_geoms_supports_defaults_materials_world_fixtures_and_emp
     assert plate_geom["type"] == "cylinder"
     assert plate_geom["size"] == [0.09, 0.003]
     assert plate_geom["rgba"] == [0.85, 0.15, 0.12, 1.0]
+
+
+def test_studio_isolated_cordis_snapshot_and_app_js_html_escaping(tmp_path: Path) -> None:
+    backend = StudioBackend(work_dir=tmp_path)
+    snap = backend._snapshot_cordis_context(no_plugins=False)
+    before = set(snap.mounted_names())
+    # Mutating backend's live Cordis state must not mutate an in-flight run's isolated snapshot.
+    backend.toggle_cordis_plugin("xml_spatial_hint", True)
+    assert set(snap.mounted_names()) == before
+    assert "xml_spatial_hint" in backend.cordis.mounted_names()
+
+    app_js = (
+        Path(__file__).resolve().parents[1] / "scene_factory" / "studio" / "static" / "app.js"
+    ).read_text(encoding="utf-8")
+    assert "function escapeHtml(" in app_js
+    assert "${bodyHtml ? escapeHtml(bodyHtml)" in app_js
+    assert "${escapeHtml(b.name)}" in app_js
+

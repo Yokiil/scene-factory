@@ -95,6 +95,10 @@ _MCP_TOOLS: list[dict[str, Any]] = [
                 "seed": {"type": "integer", "default": 42},
                 "xy_jitter_m": {"type": "number", "default": 0.08},
                 "yaw_jitter_deg": {"type": "number", "default": 25.0},
+                "mass_scale_min": {"type": "number", "default": 1.0},
+                "mass_scale_max": {"type": "number", "default": 1.0},
+                "friction_scale_min": {"type": "number", "default": 1.0},
+                "friction_scale_max": {"type": "number", "default": 1.0},
             },
         },
     },
@@ -176,13 +180,27 @@ class MCPServer:
                 return self._tool_ok(req_id, {"xml": xml, "fragment_cache": self.fragments.stats()})
 
             if name == "verify_mujoco_xml":
+                want_render = bool(args.get("render", False))
                 report = verify_mujoco_xml(
                     str(args["xml"]),
                     settle_steps=int(args.get("settle_steps", 150)),
-                    render=bool(args.get("render", False)),
+                    render=want_render,
                     render_dir=Path(args["render_dir"]) if args.get("render_dir") else None,
                 )
-                return self._tool_ok(req_id, report.to_dict(include_base64=False))
+                image_blocks = [
+                    {
+                        "type": "image",
+                        "data": item["png_base64"],
+                        "mimeType": "image/png",
+                    }
+                    for item in report.renders
+                    if want_render and item.get("png_base64")
+                ]
+                return self._tool_ok(
+                    req_id,
+                    report.to_dict(include_base64=False),
+                    extra_content=image_blocks,
+                )
 
             if name == "randomize_mujoco_xml":
                 variants, stats = randomize_xml(
@@ -191,6 +209,14 @@ class MCPServer:
                     seed=int(args.get("seed", 42)),
                     xy_jitter_m=float(args.get("xy_jitter_m", 0.08)),
                     yaw_jitter_deg=float(args.get("yaw_jitter_deg", 25.0)),
+                    mass_scale_range=(
+                        float(args.get("mass_scale_min", 1.0)),
+                        float(args.get("mass_scale_max", 1.0)),
+                    ),
+                    friction_scale_range=(
+                        float(args.get("friction_scale_min", 1.0)),
+                        float(args.get("friction_scale_max", 1.0)),
+                    ),
                 )
                 return self._tool_ok(
                     req_id,
@@ -202,6 +228,8 @@ class MCPServer:
                                 "seed": v.seed,
                                 "xml_sha256": v.xml_sha256,
                                 "max_penetration_m": v.max_penetration_m,
+                                "attempts_used": v.attempts_used,
+                                "valid": v.valid,
                                 "xml": v.xml,
                             }
                             for v in variants
@@ -229,13 +257,21 @@ class MCPServer:
             )
 
     @staticmethod
-    def _tool_ok(req_id: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    def _tool_ok(
+        req_id: Any,
+        payload: dict[str, Any],
+        *,
+        extra_content: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        content: list[dict[str, Any]] = [
+            {"type": "text", "text": json.dumps(payload, ensure_ascii=False)}
+        ]
+        if extra_content:
+            content.extend(extra_content)
         return {
             "jsonrpc": "2.0",
             "id": req_id,
-            "result": {
-                "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]
-            },
+            "result": {"content": content},
         }
 
     @staticmethod

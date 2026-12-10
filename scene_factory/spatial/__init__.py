@@ -11,7 +11,9 @@ from .geometry import (
     PairCollision,
     SpatialAnalysis,
     analyze_xml_spatial,
+    geom_signed_distance,
     obb_signed_distance,
+    z_align_rot,
 )
 from .sspace_probe import (
     SpatialBoxProbe,
@@ -37,7 +39,9 @@ __all__ = [
     "fit_contrast_axis",
     "fit_spatial_box_probe",
     "generate_xml_spatial_benchmark",
+    "geom_signed_distance",
     "obb_signed_distance",
     "predict_box_collision",
     "steering_delta_for_separation",
+    "z_align_rot",
 ]

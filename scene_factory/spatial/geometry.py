@@ -116,26 +116,58 @@ def mat3_to_quat_wxyz(m: Mat3) -> tuple[float, float, float, float]:
     return (w / n, x / n, y / n, z / n)
 
 
+def euler_to_mat3(euler: Vec3, *, degrees: bool = True, eulerseq: str = "xyz") -> Mat3:
+    angles = tuple(math.radians(v) for v in euler) if degrees else euler
+    seq = (eulerseq or "xyz").strip()
+    if len(seq) != 3 or any(ch.lower() not in {"x", "y", "z"} for ch in seq):
+        seq = "xyz"
+    rot: Mat3 = _EYE
+    for ch, theta in zip(seq, angles):
+        c, s = math.cos(theta), math.sin(theta)
+        axis = ch.lower()
+        if axis == "x":
+            m: Mat3 = ((1.0, 0.0, 0.0), (0.0, c, -s), (0.0, s, c))
+        elif axis == "y":
+            m = ((c, 0.0, s), (0.0, 1.0, 0.0), (-s, 0.0, c))
+        else:
+            m = ((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0))
+        # MuJoCo convention: lowercase = intrinsic (right-multiply), uppercase = extrinsic (left-multiply).
+        rot = _mat_mul(m, rot) if ch.isupper() else _mat_mul(rot, m)
+    return rot
+
+
 def euler_xyz_to_mat3(euler: Vec3, *, degrees: bool = True) -> Mat3:
-    rx, ry, rz = (math.radians(v) for v in euler) if degrees else euler
-    cx, sx = math.cos(rx), math.sin(rx)
-    cy, sy = math.cos(ry), math.sin(ry)
-    cz, sz = math.cos(rz), math.sin(rz)
-    mx: Mat3 = ((1.0, 0.0, 0.0), (0.0, cx, -sx), (0.0, sx, cx))
-    my: Mat3 = ((cy, 0.0, sy), (0.0, 1.0, 0.0), (-sy, 0.0, cy))
-    mz: Mat3 = ((cz, -sz, 0.0), (sz, cz, 0.0), (0.0, 0.0, 1.0))
-    # MuJoCo default eulerseq="xyz" composes intrinsic X -> Y -> Z (R = Rx @ Ry @ Rz).
-    return _mat_mul(_mat_mul(mx, my), mz)
+    return euler_to_mat3(euler, degrees=degrees, eulerseq="xyz")
 
 
-def _rotation_from_attrib(attrib: dict[str, str], *, angle_degrees: bool) -> Mat3:
+def z_align_rot(direction: Vec3) -> Mat3:
+    """Build a 3x3 rotation matrix mapping local +Z onto `direction`."""
+    ln = _norm(direction)
+    if ln <= 1e-9:
+        return _EYE
+    d = (direction[0] / ln, direction[1] / ln, direction[2] / ln)
+    dot_z = max(-1.0, min(1.0, _dot((0.0, 0.0, 1.0), d)))
+    if dot_z > 0.999999:
+        return _EYE
+    if dot_z < -0.999999:
+        return ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))
+    axis = _cross((0.0, 0.0, 1.0), d)
+    an = _norm(axis) or 1.0
+    half = math.acos(dot_z) / 2.0
+    s = math.sin(half) / an
+    return quat_wxyz_to_mat3((math.cos(half), axis[0] * s, axis[1] * s, axis[2] * s))
+
+
+def _rotation_from_attrib(
+    attrib: dict[str, str], *, angle_degrees: bool, eulerseq: str = "xyz"
+) -> Mat3:
     if "quat" in attrib:
         vals = [float(v) for v in attrib["quat"].split()]
         if len(vals) != 4:
             raise ValueError(f"invalid quat: {attrib['quat']!r}")
         return quat_wxyz_to_mat3((vals[0], vals[1], vals[2], vals[3]))
     if "euler" in attrib:
-        return euler_xyz_to_mat3(_vec3(attrib["euler"]), degrees=angle_degrees)
+        return euler_to_mat3(_vec3(attrib["euler"]), degrees=angle_degrees, eulerseq=eulerseq)
     if "axisangle" in attrib:
         vals = [float(v) for v in attrib["axisangle"].split()]
         if len(vals) != 4:
@@ -148,11 +180,39 @@ def _rotation_from_attrib(attrib: dict[str, str], *, angle_degrees: bool) -> Mat
         half = theta / 2.0
         s = math.sin(half) / an
         return quat_wxyz_to_mat3((math.cos(half), ax[0] * s, ax[1] * s, ax[2] * s))
+    if "xyaxes" in attrib:
+        vals = [float(v) for v in attrib["xyaxes"].split()]
+        if len(vals) != 6:
+            raise ValueError(f"invalid xyaxes: {attrib['xyaxes']!r}")
+        ux = (vals[0], vals[1], vals[2])
+        nx = _norm(ux)
+        if nx <= 1e-9:
+            return _EYE
+        col_x = (ux[0] / nx, ux[1] / nx, ux[2] / nx)
+        uy_raw = (vals[3], vals[4], vals[5])
+        proj = _dot(uy_raw, col_x)
+        uy = (
+            uy_raw[0] - proj * col_x[0],
+            uy_raw[1] - proj * col_x[1],
+            uy_raw[2] - proj * col_x[2],
+        )
+        ny = _norm(uy)
+        if ny <= 1e-9:
+            return _EYE
+        col_y = (uy[0] / ny, uy[1] / ny, uy[2] / ny)
+        col_z = _cross(col_x, col_y)
+        return (
+            (col_x[0], col_y[0], col_z[0]),
+            (col_x[1], col_y[1], col_z[1]),
+            (col_x[2], col_y[2], col_z[2]),
+        )
+    if "zaxis" in attrib:
+        return z_align_rot(_vec3(attrib["zaxis"], (0.0, 0.0, 1.0)))
     return _EYE
 
 
-def _element_rotation(elem: ET.Element, *, angle_degrees: bool) -> Mat3:
-    return _rotation_from_attrib(elem.attrib, angle_degrees=angle_degrees)
+def _element_rotation(elem: ET.Element, *, angle_degrees: bool, eulerseq: str = "xyz") -> Mat3:
+    return _rotation_from_attrib(elem.attrib, angle_degrees=angle_degrees, eulerseq=eulerseq)
 
 
 @dataclass(frozen=True)
@@ -301,6 +361,158 @@ def obb_signed_distance(a: GeomOBB, b: GeomOBB) -> tuple[float, Vec3]:
     return max_sep, best_axis
 
 
+def _combine_radial_and_z_gaps(
+    gap_xy: float,
+    n_xy: Vec3,
+    gap_z: float,
+    n_z: Vec3,
+) -> tuple[float, Vec3]:
+    """Combine exact horizontal radial gap and vertical Z-slab gap for Z-aligned solids."""
+    if gap_xy < 0.0 and gap_z < 0.0:
+        return (gap_xy, n_xy) if gap_xy >= gap_z else (gap_z, n_z)
+    if gap_xy >= 0.0 and gap_z <= 0.0:
+        return gap_xy, n_xy
+    if gap_z >= 0.0 and gap_xy <= 0.0:
+        return gap_z, n_z
+    dist = math.hypot(gap_xy, gap_z)
+    if dist <= 1e-12:
+        return 0.0, n_xy
+    return dist, (
+        n_xy[0] * gap_xy / dist,
+        n_xy[1] * gap_xy / dist,
+        n_z[2] * gap_z / dist,
+    )
+
+
+def _sphere_box_signed_distance(sphere: GeomOBB, box: GeomOBB) -> tuple[float, Vec3]:
+    """Exact signed distance from `box` to `sphere` (axis points from `box` toward `sphere`)."""
+    r = sphere.half_extents[0]
+    bx, by, bz = _mat_cols(box.rotation)
+    hx, hy, hz = box.half_extents
+    rel = _sub(sphere.center, box.center)
+    lx, ly, lz = _dot(rel, bx), _dot(rel, by), _dot(rel, bz)
+    qx = max(-hx, min(hx, lx))
+    qy = max(-hy, min(hy, ly))
+    qz = max(-hz, min(hz, lz))
+    dx, dy, dz = lx - qx, ly - qy, lz - qz
+    dist_out = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if dist_out > 1e-12:
+        nx, ny, nz = dx / dist_out, dy / dist_out, dz / dist_out
+        axis = (
+            bx[0] * nx + by[0] * ny + bz[0] * nz,
+            bx[1] * nx + by[1] * ny + bz[1] * nz,
+            bx[2] * nx + by[2] * ny + bz[2] * nz,
+        )
+        return dist_out - r, axis
+    gx, gy, gz = abs(lx) - hx, abs(ly) - hy, abs(lz) - hz
+    if gx >= gy and gx >= gz:
+        s = 1.0 if lx >= 0.0 else -1.0
+        return gx - r, (bx[0] * s, bx[1] * s, bx[2] * s)
+    if gy >= gz:
+        s = 1.0 if ly >= 0.0 else -1.0
+        return gy - r, (by[0] * s, by[1] * s, by[2] * s)
+    s = 1.0 if lz >= 0.0 else -1.0
+    return gz - r, (bz[0] * s, bz[1] * s, bz[2] * s)
+
+
+def _is_z_upright(g: GeomOBB) -> bool:
+    return abs(_mat_cols(g.rotation)[2][2]) > 0.999
+
+
+def geom_signed_distance(a: GeomOBB, b: GeomOBB) -> tuple[float, Vec3]:
+    """Exact analytical signed distance for spheres & upright cylinders/boxes, with 15-axis SAT fallback.
+
+    Eliminates the (sqrt(2)-1)*r diagonal false-positive overlap of square OBB approximations
+    on round tableware, bottles, jars, spheres, and rotated compartment dividers.
+    """
+    ta, tb = a.geom_type, b.geom_type
+
+    if ta == "sphere" and tb == "sphere":
+        delta = _sub(b.center, a.center)
+        d = _norm(delta)
+        axis = (delta[0] / d, delta[1] / d, delta[2] / d) if d > 1e-9 else (0.0, 0.0, 1.0)
+        return d - (a.half_extents[0] + b.half_extents[0]), axis
+
+    if ta == "sphere" and tb == "box":
+        sd, axis_b_to_a = _sphere_box_signed_distance(a, b)
+        return sd, (-axis_b_to_a[0], -axis_b_to_a[1], -axis_b_to_a[2])
+    if ta == "box" and tb == "sphere":
+        return _sphere_box_signed_distance(b, a)
+
+    if ta == "cylinder" and tb == "cylinder" and _is_z_upright(a) and _is_z_upright(b):
+        dx = b.center[0] - a.center[0]
+        dy = b.center[1] - a.center[1]
+        dz = b.center[2] - a.center[2]
+        d_xy = math.hypot(dx, dy)
+        gap_xy = d_xy - (a.half_extents[0] + b.half_extents[0])
+        gap_z = abs(dz) - (a.half_extents[2] + b.half_extents[2])
+        n_xy = (dx / d_xy, dy / d_xy, 0.0) if d_xy > 1e-9 else (1.0, 0.0, 0.0)
+        n_z = (0.0, 0.0, 1.0 if dz >= 0.0 else -1.0)
+        return _combine_radial_and_z_gaps(gap_xy, n_xy, gap_z, n_z)
+
+    if (
+        (ta == "cylinder" and tb == "box") or (ta == "box" and tb == "cylinder")
+    ) and _is_z_upright(a) and _is_z_upright(b):
+        cyl, box, flip = (a, b, True) if ta == "cylinder" else (b, a, False)
+        rc, hhc = cyl.half_extents[0], cyl.half_extents[2]
+        bx, by, _ = _mat_cols(box.rotation)
+        hbx, hby, hbz = box.half_extents
+        rel_x = cyl.center[0] - box.center[0]
+        rel_y = cyl.center[1] - box.center[1]
+        lx = rel_x * bx[0] + rel_y * bx[1]
+        ly = rel_x * by[0] + rel_y * by[1]
+        qx = max(-hbx, min(hbx, lx))
+        qy = max(-hby, min(hby, ly))
+        ddx, ddy = lx - qx, ly - qy
+        d_out_xy = math.hypot(ddx, ddy)
+        if d_out_xy > 1e-12:
+            gap_xy = d_out_xy - rc
+            nx_l, ny_l = ddx / d_out_xy, ddy / d_out_xy
+            wx = bx[0] * nx_l + by[0] * ny_l
+            wy = bx[1] * nx_l + by[1] * ny_l
+            wn = math.hypot(wx, wy) or 1.0
+            n_xy = (wx / wn, wy / wn, 0.0)
+        else:
+            gx, gy = abs(lx) - hbx, abs(ly) - hby
+            if gx >= gy:
+                gap_xy = gx - rc
+                s = 1.0 if lx >= 0.0 else -1.0
+                wn = math.hypot(bx[0], bx[1]) or 1.0
+                n_xy = (bx[0] * s / wn, bx[1] * s / wn, 0.0)
+            else:
+                gap_xy = gy - rc
+                s = 1.0 if ly >= 0.0 else -1.0
+                wn = math.hypot(by[0], by[1]) or 1.0
+                n_xy = (by[0] * s / wn, by[1] * s / wn, 0.0)
+        dz = cyl.center[2] - box.center[2]
+        gap_z = abs(dz) - (hbz + hhc)
+        n_z = (0.0, 0.0, 1.0 if dz >= 0.0 else -1.0)
+        sd, axis_box_to_cyl = _combine_radial_and_z_gaps(gap_xy, n_xy, gap_z, n_z)
+        if flip:
+            return sd, (-axis_box_to_cyl[0], -axis_box_to_cyl[1], -axis_box_to_cyl[2])
+        return sd, axis_box_to_cyl
+
+    if (
+        (ta == "sphere" and tb == "cylinder") or (ta == "cylinder" and tb == "sphere")
+    ) and _is_z_upright(a if ta == "cylinder" else b):
+        sph, cyl, flip = (a, b, True) if ta == "sphere" else (b, a, False)
+        rs = sph.half_extents[0]
+        rc, hhc = cyl.half_extents[0], cyl.half_extents[2]
+        dx = sph.center[0] - cyl.center[0]
+        dy = sph.center[1] - cyl.center[1]
+        dz = sph.center[2] - cyl.center[2]
+        rho = math.hypot(dx, dy)
+        n_xy = (dx / rho, dy / rho, 0.0) if rho > 1e-9 else (1.0, 0.0, 0.0)
+        n_z = (0.0, 0.0, 1.0 if dz >= 0.0 else -1.0)
+        sd, axis_cyl_to_sph = _combine_radial_and_z_gaps(rho - rc, n_xy, abs(dz) - hhc, n_z)
+        sd -= rs
+        if flip:
+            return sd, (-axis_cyl_to_sph[0], -axis_cyl_to_sph[1], -axis_cyl_to_sph[2])
+        return sd, axis_cyl_to_sph
+
+    return obb_signed_distance(a, b)
+
+
 def _mesh_bounds_map(root: ET.Element) -> dict[str, tuple[Vec3, Vec3]]:
     """Compute local-frame (center, half_extents) for inline `<mesh vertex="..."/>`."""
     bounds: dict[str, tuple[Vec3, Vec3]] = {}
@@ -359,7 +571,10 @@ def geom_contains_xy(og: GeomOBB, cx: float, cy: float, pad_m: float = 0.0) -> t
         dy = cy - og.center[1]
         lx = abs(dx * ax[0] + dy * ax[1])
         ly = abs(dx * ay[0] + dy * ay[1])
-        inside = lx <= og.half_extents[0] + pad_m and ly <= og.half_extents[1] + pad_m
+        if og.geom_type in {"cylinder", "sphere", "capsule"}:
+            inside = math.hypot(lx, ly) <= max(0.0, og.half_extents[0] + pad_m)
+        else:
+            inside = lx <= og.half_extents[0] + pad_m and ly <= og.half_extents[1] + pad_m
         top_z = og.center[2] + abs(az[2]) * og.half_extents[2]
         return inside, top_z
     o_min, o_max = og.aabb()
@@ -409,46 +624,132 @@ def _geom_local_box_from_attrib(
     return None
 
 
+def _resolve_geom_pose_and_box(
+    attrib: dict[str, str],
+    mesh_bounds: dict[str, tuple[Vec3, Vec3]],
+    *,
+    angle_degrees: bool,
+    eulerseq: str = "xyz",
+) -> tuple[Vec3, Mat3, Vec3] | None:
+    """Resolve `(local_center, local_rotation, half_extents)` including oriented `fromto` segments."""
+    gtype = attrib.get(
+        "type",
+        "sphere" if "size" in attrib and len(attrib["size"].split()) == 1 else "box",
+    ).lower()
+    if gtype == "plane":
+        return None
+    if "fromto" in attrib and gtype != "mesh":
+        ft = [float(v) for v in attrib["fromto"].split()]
+        if len(ft) == 6:
+            p1, p2 = (ft[0], ft[1], ft[2]), (ft[3], ft[4], ft[5])
+            mid = ((p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0, (p1[2] + p2[2]) / 2.0)
+            delta = _sub(p2, p1)
+            half_len = max(_norm(delta) / 2.0, 1e-5)
+            rot = z_align_rot(delta)
+            sizes = [float(v) for v in attrib.get("size", "").split()]
+            r = sizes[0] if sizes else 0.02
+            pad = r if gtype == "capsule" else 0.0
+            return mid, rot, (r, r, half_len + pad)
+
+    local_box = _geom_local_box_from_attrib(attrib, mesh_bounds)
+    if local_box is None:
+        return None
+    offset, half = local_box
+    gpos_local = _vec3(attrib.get("pos"))
+    grot_local = _rotation_from_attrib(attrib, angle_degrees=angle_degrees, eulerseq=eulerseq)
+    gcenter_local = _add(gpos_local, _mat_vec(grot_local, offset))
+    return gcenter_local, grot_local, half
+
+
 def _geom_local_box(
     geom: ET.Element, mesh_bounds: dict[str, tuple[Vec3, Vec3]]
 ) -> tuple[Vec3, Vec3] | None:
     return _geom_local_box_from_attrib(geom.attrib, mesh_bounds)
 
 
-def _camera_frame(root: ET.Element) -> tuple[Vec3, Vec3, Vec3, Vec3]:
-    """Return `(cam_pos, right, down, forward)` aligned with S-Space positive endpoints."""
+def _camera_frame(
+    root: ET.Element,
+    bodies: dict[str, BodyGeometry] | None = None,
+    *,
+    angle_degrees: bool = True,
+    eulerseq: str = "xyz",
+) -> tuple[Vec3, Vec3, Vec3, Vec3]:
+    """Return `(cam_pos, right, down, forward)` aligned with S-Space positive endpoints.
+
+    Supports `<camera>` positioned on `<worldbody>` or nested inside `<body>` frames, and
+    oriented via `xyaxes`, `euler`, `quat`, `axisangle`, `zaxis`, or `target` (`targetbody`).
+    """
     world = root.find("worldbody")
-    cam_elem = None
+    found: tuple[ET.Element, Vec3, Mat3] | None = None
+    fallback: tuple[ET.Element, Vec3, Mat3] | None = None
+
+    def _search(node: ET.Element, p_pos: Vec3, p_rot: Mat3) -> None:
+        nonlocal found, fallback
+        for cam in node.findall("camera"):
+            if fallback is None:
+                fallback = (cam, p_pos, p_rot)
+            if cam.attrib.get("name") == "cam_front" and found is None:
+                found = (cam, p_pos, p_rot)
+        for child in node.findall("body"):
+            lpos = _vec3(child.attrib.get("pos"))
+            lrot = _element_rotation(child, angle_degrees=angle_degrees, eulerseq=eulerseq)
+            _search(child, _add(p_pos, _mat_vec(p_rot, lpos)), _mat_mul(p_rot, lrot))
+
     if world is not None:
-        for cam in world.findall("camera"):
-            if cam.attrib.get("name") == "cam_front":
-                cam_elem = cam
-                break
-        if cam_elem is None:
-            cam_elem = world.find("camera")
-    if cam_elem is not None and "xyaxes" in cam_elem.attrib:
-        pos = _vec3(cam_elem.attrib.get("pos"), (0.0, -2.6, 1.4))
-        vals = [float(v) for v in cam_elem.attrib["xyaxes"].split()]
-        if len(vals) == 6:
-            right = (vals[0], vals[1], vals[2])
-            rn = _norm(right) or 1.0
-            right = (right[0] / rn, right[1] / rn, right[2] / rn)
-            up = (vals[3], vals[4], vals[5])
-            un = _norm(up) or 1.0
-            up = (up[0] / un, up[1] / un, up[2] / un)
-            # In MuJoCo cameras, -Z is the forward viewing axis = up x right.
-            forward = _cross(up, right)
-            fn = _norm(forward) or 1.0
-            forward = (forward[0] / fn, forward[1] / fn, forward[2] / fn)
-            down = (-up[0], -up[1], -up[2])
-            return pos, right, down, forward
+        _search(world, (0.0, 0.0, 0.0), _EYE)
+
+    picked = found or fallback
+    if picked is not None:
+        cam_elem, parent_pos, parent_rot = picked
+        attrib = cam_elem.attrib
+        lpos = _vec3(attrib.get("pos"), (0.0, -2.6, 1.4))
+        cam_pos = _add(parent_pos, _mat_vec(parent_rot, lpos))
+        has_rot_attr = any(k in attrib for k in ("xyaxes", "quat", "euler", "axisangle", "zaxis"))
+        target_name = attrib.get("target", "").strip()
+        if not has_rot_attr and target_name and bodies and target_name in bodies:
+            t_center = bodies[target_name].world_center
+            diff = _sub(t_center, cam_pos)
+            dn = _norm(diff)
+            if dn > 1e-9:
+                forward = (diff[0] / dn, diff[1] / dn, diff[2] / dn)
+                world_up: Vec3 = (0.0, 0.0, 1.0)
+                r_raw = _cross(forward, world_up)
+                rn = _norm(r_raw)
+                if rn <= 1e-6:
+                    r_raw = (1.0, 0.0, 0.0)
+                    rn = 1.0
+                right = (r_raw[0] / rn, r_raw[1] / rn, r_raw[2] / rn)
+                up = _cross(right, forward)
+                down = (-up[0], -up[1], -up[2])
+                return cam_pos, right, down, forward
+
+        lrot = _rotation_from_attrib(attrib, angle_degrees=angle_degrees, eulerseq=eulerseq)
+        wrot = _mat_mul(parent_rot, lrot)
+        col_x, col_y, col_z = _mat_cols(wrot)
+        # In MuJoCo cameras: +X is right, +Y is image-up (so down = -Y), and -Z is forward viewing direction.
+        right = col_x
+        down = (-col_y[0], -col_y[1], -col_y[2])
+        forward = (-col_z[0], -col_z[1], -col_z[2])
+        return cam_pos, right, down, forward
+
     # Default front camera at (0, -2.6, 1.4) looking toward +Y with +Z up.
     return (0.0, -2.6, 1.4), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)
 
 
+_MJ_IMPORT_OK: bool | None = None
+
+
 def _mujoco_pair_distances(xml: str) -> dict[tuple[str, str], float] | None:
+    global _MJ_IMPORT_OK
+    if _MJ_IMPORT_OK is False:
+        return None
     try:
         mujoco = importlib.import_module("mujoco")
+        _MJ_IMPORT_OK = True
+    except Exception:
+        _MJ_IMPORT_OK = False
+        return None
+    try:
         model = mujoco.MjModel.from_xml_string(xml)
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
@@ -484,8 +785,11 @@ def analyze_xml_spatial(
     root = ET.fromstring(xml)
     compiler = root.find("compiler")
     angle_degrees = True
-    if compiler is not None and compiler.attrib.get("angle", "degree").lower() == "radian":
-        angle_degrees = False
+    eulerseq = "xyz"
+    if compiler is not None:
+        if compiler.attrib.get("angle", "degree").lower() == "radian":
+            angle_degrees = False
+        eulerseq = compiler.attrib.get("eulerseq", "xyz")
 
     mesh_bounds = _mesh_bounds_map(root)
     geom_defaults = _parse_geom_defaults(root)
@@ -508,18 +812,20 @@ def analyze_xml_spatial(
             continue
         if eff.get("contype") == "0" and eff.get("conaffinity") == "0":
             continue
-        local_box = _geom_local_box_from_attrib(eff, mesh_bounds)
-        if local_box is None:
+        resolved = _resolve_geom_pose_and_box(
+            eff, mesh_bounds, angle_degrees=angle_degrees, eulerseq=eulerseq
+        )
+        if resolved is None:
             continue
-        offset, half = local_box
-        gpos_local = _vec3(eff.get("pos"))
-        grot_local = _rotation_from_attrib(eff, angle_degrees=angle_degrees)
-        gcenter = _add(gpos_local, _mat_vec(grot_local, offset))
+        gcenter, grot_local, half = resolved
         world_geoms.append(
             GeomOBB(
                 name=eff.get("name") or f"world_geom_{gi}",
                 body_name="_world_static",
-                geom_type=eff.get("type", "box").lower(),
+                geom_type=eff.get(
+                    "type",
+                    "sphere" if "size" in eff and len(eff["size"].split()) == 1 else "box",
+                ).lower(),
                 center=gcenter,
                 rotation=grot_local,
                 half_extents=half,
@@ -570,7 +876,7 @@ def analyze_xml_spatial(
             bname = child.attrib.get("name") or f"body_{counter[0]}"
             body_class = child.attrib.get("childclass") or active_class
             lpos = _vec3(child.attrib.get("pos"))
-            lrot = _element_rotation(child, angle_degrees=angle_degrees)
+            lrot = _element_rotation(child, angle_degrees=angle_degrees, eulerseq=eulerseq)
             wpos = _add(parent_pos, _mat_vec(parent_rot, lpos))
             wrot = _mat_mul(parent_rot, lrot)
             dynamic = child.find("freejoint") is not None or child.find("joint") is not None
@@ -580,19 +886,22 @@ def analyze_xml_spatial(
                 eff = _effective_geom_attrib(geom, body_class)
                 if eff.get("contype") == "0" and eff.get("conaffinity") == "0":
                     continue
-                local_box = _geom_local_box_from_attrib(eff, mesh_bounds)
-                if local_box is None:
+                resolved = _resolve_geom_pose_and_box(
+                    eff, mesh_bounds, angle_degrees=angle_degrees, eulerseq=eulerseq
+                )
+                if resolved is None:
                     continue
-                offset, half = local_box
-                gpos_local = _vec3(eff.get("pos"))
-                grot_local = _rotation_from_attrib(eff, angle_degrees=angle_degrees)
+                gcenter_local, grot_local, half = resolved
                 grot_world = _mat_mul(wrot, grot_local)
-                gcenter = _add(wpos, _mat_vec(wrot, _add(gpos_local, _mat_vec(grot_local, offset))))
+                gcenter = _add(wpos, _mat_vec(wrot, gcenter_local))
                 geoms.append(
                     GeomOBB(
                         name=eff.get("name") or f"{bname}_geom_{gi}",
                         body_name=bname,
-                        geom_type=eff.get("type", "box").lower(),
+                        geom_type=eff.get(
+                            "type",
+                            "sphere" if "size" in eff and len(eff["size"].split()) == 1 else "box",
+                        ).lower(),
                         center=gcenter,
                         rotation=grot_world,
                         half_extents=half,
@@ -658,7 +967,7 @@ def analyze_xml_spatial(
         best_axis: Vec3 = (0.0, 0.0, 1.0)
         for ga in ba.geoms:
             for gb in bb.geoms:
-                sd, axis = obb_signed_distance(ga, gb)
+                sd, axis = geom_signed_distance(ga, gb)
                 if sd < best_sd:
                     best_sd = sd
                     best_axis = axis
@@ -719,7 +1028,9 @@ def analyze_xml_spatial(
             supported.append(entry)
 
     # Project every body center into S-Space camera coordinates (right, below, close).
-    cam_pos, cam_right, cam_down, cam_forward = _camera_frame(root)
+    cam_pos, cam_right, cam_down, cam_forward = _camera_frame(
+        root, bodies, angle_degrees=angle_degrees, eulerseq=eulerseq
+    )
     sspace_coords: dict[str, dict[str, float]] = {}
     for bname, body in sorted(bodies.items()):
         rel = _sub(body.world_center, cam_pos)

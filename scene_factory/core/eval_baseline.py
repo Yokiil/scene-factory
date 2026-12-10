@@ -46,6 +46,7 @@ class EvalCase:
     min_bodies: int = 2
     min_dynamic_bodies: int = 1
     reference_builder: str | None = None
+    semantic_anchors: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
@@ -81,6 +82,11 @@ class ScenePlausibilityReport:
     max_settle_displacement_m: float = 0.0
     final_max_penetration_m: float = 0.0
     verifier_score: float = 0.0
+    # Cross-modal S-Space pairwise XY spatial relation alignment (when reference scene exists)
+    sspace_matched_relations: int = 0
+    sspace_total_relations: int = 0
+    sspace_relation_accuracy: float | None = None
+    sspace_flipped_relations: list[str] = field(default_factory=list)
     # Composite verdict & failure taxonomy
     geometry_plausible: bool = False
     failure_reasons: list[str] = field(default_factory=list)
@@ -116,6 +122,72 @@ def _floor_z(xml: str) -> float:
     return 0.0
 
 
+def _find_anchor_center(
+    bodies: dict[str, BodyGeometry], keywords: Sequence[str]
+) -> tuple[float, float, float] | None:
+    for bname, b in bodies.items():
+        if bname == "_world_static" or not b.geoms:
+            continue
+        low = bname.lower()
+        if any(k.lower() in low for k in keywords):
+            return b.world_center
+    ws = bodies.get("_world_static")
+    if ws is not None:
+        for g in ws.geoms:
+            low = g.name.lower()
+            if any(k.lower() in low for k in keywords):
+                return g.center
+    return None
+
+
+def evaluate_sspace_pairwise_relations(
+    gen_spatial: SpatialAnalysis,
+    reference_xml: str,
+    semantic_anchors: Sequence[tuple[str, Sequence[str]]],
+    *,
+    min_sep_m: float = 0.08,
+) -> tuple[int, int, float | None, list[str]]:
+    """Compare pairwise left/right (X) and front/back depth (Y) ordering against a reference XML."""
+    if not reference_xml or not semantic_anchors:
+        return 0, 0, None, []
+    try:
+        ref_spatial = analyze_xml_spatial(reference_xml)
+    except Exception:
+        return 0, 0, None, []
+
+    pts: list[tuple[str, tuple[float, float, float], tuple[float, float, float]]] = []
+    for gt_name, kws in semantic_anchors:
+        if gt_name not in ref_spatial.bodies:
+            continue
+        rp = ref_spatial.bodies[gt_name].world_center
+        gp = _find_anchor_center(gen_spatial.bodies, kws)
+        if gp is not None:
+            pts.append((gt_name, rp, gp))
+
+    total_rel = 0
+    matched_rel = 0
+    flips: list[str] = []
+    for i in range(len(pts)):
+        for j in range(i + 1, len(pts)):
+            n1, r1, g1 = pts[i]
+            n2, r2, g2 = pts[j]
+            if abs(r1[0] - r2[0]) > min_sep_m:
+                total_rel += 1
+                if (r1[0] - r2[0]) * (g1[0] - g2[0]) > 0:
+                    matched_rel += 1
+                else:
+                    flips.append(f"X({n1},{n2})")
+            if abs(r1[1] - r2[1]) > min_sep_m:
+                total_rel += 1
+                if (r1[1] - r2[1]) * (g1[1] - g2[1]) > 0:
+                    matched_rel += 1
+                else:
+                    flips.append(f"Y({n1},{n2})")
+
+    acc = round(matched_rel / total_rel, 4) if total_rel > 0 else None
+    return matched_rel, total_rel, acc, flips
+
+
 def evaluate_scene_plausibility(
     xml: str,
     *,
@@ -125,6 +197,8 @@ def evaluate_scene_plausibility(
     floating_tol_m: float = 0.02,
     settle_steps: int = 150,
     render_dir: str | Path | None = None,
+    reference_xml: str | None = None,
+    semantic_anchors: Sequence[tuple[str, Sequence[str]]] = (),
 ) -> ScenePlausibilityReport:
     """Evaluate a generated MuJoCo XML offline without modifying it."""
     if not xml or not xml.strip():
@@ -281,6 +355,10 @@ def evaluate_scene_plausibility(
         and verification.settled_stable
     )
 
+    ss_ok, ss_tot, ss_acc, ss_flips = evaluate_sspace_pairwise_relations(
+        spatial, reference_xml or "", semantic_anchors
+    )
+
     return ScenePlausibilityReport(
         xml_nonempty=True,
         xml_valid=True,
@@ -308,6 +386,10 @@ def evaluate_scene_plausibility(
         max_settle_displacement_m=verification.max_displacement_m,
         final_max_penetration_m=verification.final_max_penetration_m,
         verifier_score=verification.score if non_trivial else min(verification.score, 0.25),
+        sspace_matched_relations=ss_ok,
+        sspace_total_relations=ss_tot,
+        sspace_relation_accuracy=ss_acc,
+        sspace_flipped_relations=ss_flips,
         geometry_plausible=geometry_plausible,
         failure_reasons=failures,
     )
@@ -407,6 +489,12 @@ DEFAULT_EVAL_CASES: tuple[EvalCase, ...] = (
         min_bodies=5,
         min_dynamic_bodies=4,
         reference_builder="kitchen_tableware",
+        semantic_anchors=(
+            ("plate", ("plate", "dish")),
+            ("bowl", ("bowl",)),
+            ("mug", ("mug", "cup")),
+            ("bottle", ("bottle",)),
+        ),
     ),
     EvalCase(
         case_id="t3_img_dessert_stand",
@@ -429,6 +517,12 @@ DEFAULT_EVAL_CASES: tuple[EvalCase, ...] = (
         min_bodies=5,
         min_dynamic_bodies=4,
         reference_builder="asymmetric_shapes",
+        semantic_anchors=(
+            ("red_cube", ("red",)),
+            ("green_cyl", ("green",)),
+            ("yellow_base", ("yellow",)),
+            ("blue_sphere", ("blue",)),
+        ),
     ),
     EvalCase(
         case_id="t3_img_living_corner",
@@ -440,6 +534,12 @@ DEFAULT_EVAL_CASES: tuple[EvalCase, ...] = (
         min_bodies=4,
         min_dynamic_bodies=2,
         reference_builder="living_corner",
+        semantic_anchors=(
+            ("sofa", ("sofa", "couch")),
+            ("coffee_table", ("table",)),
+            ("mug", ("mug", "cup")),
+            ("box", ("box", "bin", "organizer", "storage")),
+        ),
     ),
     # Tier 4: High-density packing, internal compartment dividers, compound rotations & dense visual clutter
     EvalCase(
@@ -490,6 +590,16 @@ DEFAULT_EVAL_CASES: tuple[EvalCase, ...] = (
         min_bodies=11,
         min_dynamic_bodies=10,
         reference_builder="cluttered_banquet",
+        semantic_anchors=(
+            ("cutting_board", ("board", "plank")),
+            ("apple", ("apple",)),
+            ("cupcake", ("cupcake", "cake", "muffin", "dessert")),
+            ("kettle", ("kettle", "teapot", "pot")),
+            ("bottle", ("bottle",)),
+            ("bowl", ("bowl",)),
+            ("plate", ("plate", "dish")),
+            ("snack_box", ("box", "container", "bin", "storage")),
+        ),
     ),
 )
 
@@ -693,6 +803,21 @@ def aggregate_case_results(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
             and r["plausibility"]["non_trivial"]
             and r["plausibility"]["settled_stable"]
         ),
+        "sspace_matched_relations": sum(
+            int(r["plausibility"].get("sspace_matched_relations", 0)) for r in rows
+        ),
+        "sspace_total_relations": sum(
+            int(r["plausibility"].get("sspace_total_relations", 0)) for r in rows
+        ),
+        "sspace_relation_accuracy": (
+            round(
+                sum(int(r["plausibility"].get("sspace_matched_relations", 0)) for r in rows)
+                / sum(int(r["plausibility"].get("sspace_total_relations", 0)) for r in rows),
+                4,
+            )
+            if sum(int(r["plausibility"].get("sspace_total_relations", 0)) for r in rows) > 0
+            else None
+        ),
         "geometry_plausible_rate": _rate(lambda r: r["plausibility"]["geometry_plausible"]),
         "non_trivial_count": len(non_trivial_rows),
         "mean_turns": round(sum(r["turns"] for r in rows) / n, 2),
@@ -725,6 +850,13 @@ def format_markdown_summary(report: dict[str, Any]) -> str:
         f"| Scale Plausible Rate (among compiled) | {s['scale_plausible_rate_among_compiled'] * 100:.1f}% |",
         f"| Collision-Free & Non-Trivial Rate (end-to-end) | {s['collision_free_compiled_rate'] * 100:.1f}% |",
         f"| Settled Physical Stability Rate (end-to-end) | {s['settled_stable_rate'] * 100:.1f}% |",
+        *(
+            [
+                f"| S-Space Pairwise XY Relation Accuracy | {s['sspace_relation_accuracy'] * 100:.1f}% ({s['sspace_matched_relations']}/{s['sspace_total_relations']}) |"
+            ]
+            if s.get("sspace_relation_accuracy") is not None
+            else []
+        ),
         f"| **Overall Geometric Layout Plausible Rate** | **{s['geometry_plausible_rate'] * 100:.1f}%** |",
         f"| Mean Turns / Mean Latency | {s['mean_turns']:.2f} turns / {s['mean_latency_s']:.1f}s |",
         "",
@@ -816,12 +948,16 @@ def run_baseline_evaluation(
             plugins = cordis.mounted_names()
             error_str = f"{type(exc).__name__}: {exc}"
 
+        ref_xml_path = out_root / "_reference_inputs" / case.case_id / "reference.xml"
+        ref_xml_text = ref_xml_path.read_text(encoding="utf-8") if ref_xml_path.is_file() else None
         elapsed = round(time.perf_counter() - t0, 3)
         plausibility = evaluate_scene_plausibility(
             xml,
             expected_min_bodies=case.min_bodies,
             expected_min_dynamic=case.min_dynamic_bodies,
             render_dir=case_dir / "eval_renders",
+            reference_xml=ref_xml_text,
+            semantic_anchors=case.semantic_anchors,
         )
         if error_str and "agent_exception" not in plausibility.failure_reasons:
             plausibility.failure_reasons.insert(0, "agent_exception")

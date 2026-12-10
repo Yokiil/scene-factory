@@ -8,8 +8,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-import pytest
-
+from conftest import require_mujoco
 from scene_factory.cordis import CordisContext, apply_cordis_config
 from scene_factory.core import (
     AssetCatalog,
@@ -95,7 +94,7 @@ class ScriptedSelfCorrectingVLM:
 
 
 def test_multimodal_self_correcting_agent_and_sft_export(tmp_path: Path) -> None:
-    pytest.importorskip("mujoco")
+    require_mujoco()
     ref_img = tmp_path / "reference.png"
     ref_img.write_bytes(_tiny_png_bytes())
 
@@ -144,7 +143,7 @@ def test_multimodal_self_correcting_agent_and_sft_export(tmp_path: Path) -> None
 
 
 def test_naked_agent_runs_with_zero_cordis_plugins(tmp_path: Path) -> None:
-    pytest.importorskip("mujoco")
+    require_mujoco()
     catalog = AssetCatalog()
     table_h = catalog.get("kd_table_01").bbox_m[2]
     mug_h = catalog.get("kd_mug_01").bbox_m[2]

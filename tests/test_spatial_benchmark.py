@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import require_mujoco
 from scene_factory.cli import main as cli_main
 from scene_factory.cordis import CordisContext, PluginMeta
 from scene_factory.cordis.plugins.spatial_check import plugin as spatial_check_plugin
@@ -56,7 +57,7 @@ def test_nested_se3_transforms_and_rotated_obb_collision() -> None:
 
 
 def test_generate_three_level_benchmark_with_exact_spans(tmp_path: Path) -> None:
-    pytest.importorskip("mujoco")
+    require_mujoco()
     out_dir = tmp_path / "xml_spatial_bench"
     manifest = generate_xml_spatial_benchmark(
         out_dir,
@@ -181,3 +182,48 @@ def test_cordis_spatial_hint_plugin_and_cli(tmp_path: Path, capsys: pytest.Captu
     assert cli_main(["spatial-check", str(xml_path)]) == 2
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["assembly_valid"] is False and len(parsed["colliding_pairs"]) == 1
+
+
+def test_oriented_fromto_exact_cylinder_sphere_and_camera_euler() -> None:
+    # 1) Diagonal fromto strut + two diagonally placed cylinders + sphere pair + custom euler camera at +Y
+    xml = """<mujoco model="precision_geom">
+      <compiler angle="degree"/>
+      <worldbody>
+        <geom name="floor" type="plane" pos="0 0 0" size="3 3 0.05"/>
+        <camera name="cam_front" pos="0 2.6 1.4" euler="-65 0 180"/>
+        <body name="diagonal_strut">
+          <geom name="rod" type="capsule" fromto="0 0 0.05 0.45 0.45 0.65" size="0.015"/>
+        </body>
+        <body name="under_strut_box" pos="0.34 0.06 0.061">
+          <freejoint/>
+          <geom type="box" size="0.05 0.05 0.06" mass="0.2"/>
+        </body>
+        <body name="cyl_a" pos="-0.30 0.00 0.051">
+          <freejoint/>
+          <geom type="cylinder" size="0.055 0.05" mass="0.2"/>
+        </body>
+        <body name="cyl_b" pos="-0.215 0.085 0.051">
+          <freejoint/>
+          <geom type="cylinder" size="0.055 0.05" mass="0.2"/>
+        </body>
+        <body name="sph_a" pos="-0.30 -0.30 0.061">
+          <freejoint/>
+          <geom type="sphere" size="0.06" mass="0.15"/>
+        </body>
+        <body name="sph_b" pos="-0.21 -0.21 0.061">
+          <freejoint/>
+          <geom type="sphere" size="0.06" mass="0.15"/>
+        </body>
+      </worldbody>
+    </mujoco>"""
+    analysis = analyze_xml_spatial(xml)
+    assert analysis.colliding_pairs == []
+    assert analysis.floating_bodies == []
+    assert analysis.assembly_valid is True
+
+    # Camera is at +Y looking toward -Y (euler="-65 0 180"):
+    # +X in world is LEFT of this camera (negative horizontal), and larger +Y is CLOSER (larger distance).
+    coords = analysis.camera_sspace_coords
+    assert coords["under_strut_box"]["horizontal"] < coords["cyl_a"]["horizontal"]
+    assert coords["cyl_b"]["distance"] > coords["sph_a"]["distance"]
+

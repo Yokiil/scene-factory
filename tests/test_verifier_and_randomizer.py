@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import require_mujoco
 from scene_factory.core import (
     AssetCatalog,
     FragmentCache,
@@ -45,7 +46,7 @@ def test_verify_rejects_malformed_xml_without_mujoco() -> None:
 
 
 def test_verify_real_mujoco_settle_and_png_render(tmp_path: Path) -> None:
-    pytest.importorskip("mujoco")
+    require_mujoco()
     xml = _table_and_mug_xml()
     render_dir = tmp_path / "renders"
     report = verify_mujoco_xml(xml, settle_steps=120, render=True, render_dir=render_dir)
@@ -65,7 +66,7 @@ def test_verify_real_mujoco_settle_and_png_render(tmp_path: Path) -> None:
 
 
 def test_verify_degrades_cleanly_when_gl_window_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    mujoco = pytest.importorskip("mujoco")
+    mujoco = require_mujoco()
     from scene_factory.core import verifier as verifier_mod
 
     class _NullHeadlessGLContext:
@@ -91,7 +92,7 @@ def test_verify_degrades_cleanly_when_gl_window_is_unavailable(monkeypatch: pyte
 
 
 def test_randomize_xml_uses_single_compile_and_is_deterministic() -> None:
-    pytest.importorskip("mujoco")
+    require_mujoco()
     xml = _table_and_mug_xml()
     v1, stats1 = randomize_xml(
         xml,
@@ -153,3 +154,77 @@ def test_randomize_xml_strips_conflicting_euler_and_keeps_tabletop_bounds() -> N
             assert rep.compiled is True
             assert rep.settled_stable is True
             assert rep.fallen_bodies == []
+
+
+def test_randomize_xml_crowded_12_items_gibbs_and_eccentric_offset() -> None:
+    from scene_factory.spatial import analyze_xml_spatial
+    from scene_factory.spatial.geometry import geom_contains_xy
+
+    # 0.42m x 0.30m walled tray with 12 packed items + an eccentric-offset cup on a rotated side table.
+    items_xml = []
+    grid_pts = [
+        (-0.15, -0.095, "cylinder", "0.042 0.04"),
+        (-0.05, -0.095, "cylinder", "0.036 0.045"),
+        (0.05, -0.095, "box", "0.034 0.032 0.035"),
+        (0.15, -0.095, "cylinder", "0.032 0.05"),
+        (-0.15, 0.0, "cylinder", "0.030 0.04"),
+        (-0.05, 0.0, "box", "0.034 0.032 0.035"),
+        (0.05, 0.0, "cylinder", "0.030 0.04"),
+        (0.15, 0.0, "box", "0.034 0.032 0.035"),
+        (-0.15, 0.095, "cylinder", "0.042 0.04"),
+        (-0.05, 0.095, "cylinder", "0.036 0.045"),
+        (0.05, 0.095, "cylinder", "0.030 0.04"),
+        (0.15, 0.095, "cylinder", "0.032 0.05"),
+    ]
+    for idx, (x, y, gtype, gsize) in enumerate(grid_pts):
+        hz = float(gsize.split()[-1])
+        items_xml.append(
+            f'<body name="item_{idx:02d}" pos="{x:.4f} {y:.4f} {0.76 + hz + 0.001:.4f}">'
+            f'<freejoint/><geom type="{gtype}" size="{gsize}" mass="0.2"/></body>'
+        )
+    crowded_xml = f"""<mujoco model="crowded_tray_12">
+      <compiler angle="degree"/>
+      <worldbody>
+        <geom type="plane" pos="0 0 0" size="3 3 0.05"/>
+        <body name="tray_table" pos="0 0 0.375">
+          <geom name="table_top" type="box" size="0.35 0.28 0.375"/>
+          <geom name="tray_base" type="box" pos="0 0 0.380" size="0.22 0.16 0.005"/>
+          <geom name="wall_n" type="box" pos="0 0.155 0.405" size="0.22 0.005 0.025"/>
+          <geom name="wall_s" type="box" pos="0 -0.155 0.405" size="0.22 0.005 0.025"/>
+          <geom name="wall_e" type="box" pos="0.215 0 0.405" size="0.005 0.15 0.025"/>
+          <geom name="wall_w" type="box" pos="-0.215 0 0.405" size="0.005 0.15 0.025"/>
+        </body>
+        <body name="side_rot_table" pos="0.85 0 0.375" euler="0 0 32">
+          <geom name="side_top" type="box" size="0.16 0.12 0.375"/>
+        </body>
+        <body name="eccentric_cup" pos="0.85 0 0.75" euler="0 0 32">
+          <freejoint/>
+          <geom type="cylinder" pos="0.10 0.05 0.041" size="0.03 0.04" mass="0.2"/>
+        </body>
+        {"".join(items_xml)}
+      </worldbody>
+    </mujoco>"""
+
+    variants, stats = randomize_xml(
+        crowded_xml,
+        count=5,
+        seed=42,
+        xy_jitter_m=0.05,
+        yaw_jitter_deg=40.0,
+        penetration_tol_m=0.002,
+        max_attempts=24,
+    )
+    assert len(variants) == 5
+    assert stats["valid_count"] == 5
+    assert len({v.xml_sha256 for v in variants}) == 5
+    for v in variants:
+        assert v.valid is True
+        assert v.max_penetration_m <= 0.002
+        sp = analyze_xml_spatial(v.xml, collision_tol_m=0.005)
+        assert sp.colliding_pairs == []
+        assert sp.floating_bodies == []
+        side_og = sp.bodies["side_rot_table"].geoms[0]
+        cup_c = sp.bodies["eccentric_cup"].world_center
+        inside, _ = geom_contains_xy(side_og, cup_c[0], cup_c[1], pad_m=0.001)
+        assert inside is True
+

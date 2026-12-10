@@ -189,6 +189,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "path": str(out_path.resolve()),
                     "xml_sha256": var.xml_sha256,
                     "max_penetration_m": var.max_penetration_m,
+                    "attempts_used": var.attempts_used,
+                    "valid": var.valid,
                 }
             )
         print(json.dumps({"stats": stats, "variants": written}, ensure_ascii=False, indent=2))

@@ -9,8 +9,8 @@ coupling UI state into core modules.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
-import importlib.util
 import json
 import mimetypes
 import tempfile
@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
+from uuid import uuid4
 
 from ..cordis import CordisContext, apply_cordis_config, default_cordis_path, load_cordis_config
 from ..core import (
@@ -31,6 +32,7 @@ from ..core import (
     SceneAgent,
     ToolCall,
     create_base_xml,
+    is_mujoco_available,
     load_llm_config,
     merge_fragment,
     randomize_xml,
@@ -40,8 +42,6 @@ from ..spatial.benchmark import _build_level2_nested_pair
 from ..spatial.geometry import (
     _EYE,
     _add,
-    _cross,
-    _dot,
     _element_rotation,
     _mat_mul,
     _mat_vec,
@@ -51,31 +51,11 @@ from ..spatial.geometry import (
     _sub,
     _vec3,
     analyze_xml_spatial,
-    quat_wxyz_to_mat3,
+    z_align_rot,
 )
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-
-def _z_align_rot(direction: tuple[float, float, float]) -> Any:
-    """Build a 3x3 rotation matrix mapping local +Z onto `direction`."""
-    ln = _norm(direction)
-    if ln <= 1e-9:
-        return _EYE
-    d = (direction[0] / ln, direction[1] / ln, direction[2] / ln)
-    dot_z = max(-1.0, min(1.0, _dot((0.0, 0.0, 1.0), d)))
-    if dot_z > 0.999999:
-        return _EYE
-    if dot_z < -0.999999:
-        return ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))
-    axis = _cross((0.0, 0.0, 1.0), d)
-    an = _norm(axis) or 1.0
-    import math
-
-    half = math.acos(dot_z) / 2.0
-    s = math.sin(half) / an
-    return quat_wxyz_to_mat3((math.cos(half), axis[0] * s, axis[1] * s, axis[2] * s))
 
 
 def extract_render_geoms(xml: str) -> dict[str, Any]:
@@ -87,6 +67,7 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
     angle_degrees = not (
         compiler is not None and compiler.attrib.get("angle", "degree").lower() == "radian"
     )
+    eulerseq = compiler.attrib.get("eulerseq", "xyz") if compiler is not None else "xyz"
     geom_defaults = _parse_geom_defaults(root)
 
     meshes: dict[str, dict[str, list[float] | list[int]]] = {}
@@ -136,15 +117,15 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
                 gpos_l = ((p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0, (p1[2] + p2[2]) / 2.0)
                 delta = _sub(p2, p1)
                 half_len = _norm(delta) / 2.0
-                grot_l = _z_align_rot(delta)
+                grot_l = z_align_rot(delta)
                 r = size_vals[0] if size_vals else 0.02
                 size_vals = [r, half_len] if gtype in {"cylinder", "capsule"} else [r, r, half_len]
             else:
                 gpos_l = _vec3(eff.get("pos"))
-                grot_l = _rotation_from_attrib(eff, angle_degrees=angle_degrees)
+                grot_l = _rotation_from_attrib(eff, angle_degrees=angle_degrees, eulerseq=eulerseq)
         else:
             gpos_l = _vec3(eff.get("pos"))
-            grot_l = _rotation_from_attrib(eff, angle_degrees=angle_degrees)
+            grot_l = _rotation_from_attrib(eff, angle_degrees=angle_degrees, eulerseq=eulerseq)
 
         gpos_w = _add(wpos, _mat_vec(wrot, gpos_l))
         grot_w = _mat_mul(wrot, grot_l)
@@ -196,7 +177,7 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
             bname = child.attrib.get("name") or f"body_{counter[0]}"
             body_class = child.attrib.get("childclass") or active_class
             lpos = _vec3(child.attrib.get("pos"))
-            lrot = _element_rotation(child, angle_degrees=angle_degrees)
+            lrot = _element_rotation(child, angle_degrees=angle_degrees, eulerseq=eulerseq)
             wpos = _add(parent_pos, _mat_vec(parent_rot, lpos))
             wrot = _mat_mul(parent_rot, lrot)
             dynamic = child.find("freejoint") is not None or child.find("joint") is not None
@@ -350,12 +331,33 @@ class StudioBackend:
             out.append(copy_item)
         return out
 
-    def cordis_state(self) -> list[dict[str, Any]]:
+    def _cordis_state_unlocked(self) -> list[dict[str, Any]]:
         active = set(self.cordis.mounted_names())
         rows = []
         for decl in self._plugin_catalog:
             rows.append({**decl, "enabled": decl["name"] in active})
         return rows
+
+    def cordis_state(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._cordis_state_unlocked()
+
+    def _snapshot_cordis_context(self, *, no_plugins: bool = False) -> CordisContext:
+        """Build an isolated per-run CordisContext so long LLM runs never hold `self._lock`."""
+        ctx = CordisContext()
+        if no_plugins:
+            return ctx
+        with self._lock:
+            catalog_snapshot = copy.deepcopy(self._plugin_catalog)
+        if not catalog_snapshot:
+            return ctx
+        tmp_cfg = self.work_dir / f"cordis_snap_{uuid4().hex[:8]}.json"
+        try:
+            tmp_cfg.write_text(json.dumps({"plugins": catalog_snapshot}), encoding="utf-8")
+            apply_cordis_config(ctx, tmp_cfg)
+        finally:
+            tmp_cfg.unlink(missing_ok=True)
+        return ctx
 
     def toggle_cordis_plugin(self, name: str, enabled: bool) -> list[dict[str, Any]]:
         with self._lock:
@@ -367,13 +369,13 @@ class StudioBackend:
             tmp_cfg = self.work_dir / "cordis_runtime.json"
             tmp_cfg.write_text(json.dumps({"plugins": self._plugin_catalog}), encoding="utf-8")
             apply_cordis_config(self.cordis, tmp_cfg)
-            return self.cordis_state()
+            return self._cordis_state_unlocked()
 
     def status(self) -> dict[str, Any]:
         llm_cfg = load_llm_config()
         return {
             "version": "0.2.0",
-            "mujoco_available": importlib.util.find_spec("mujoco") is not None,
+            "mujoco_available": is_mujoco_available(),
             "asset_count": len(self.catalog),
             "detailed_asset_count": sum(1 for a in self.catalog.list_all() if a.has_mesh_geometry),
             "llm": {
@@ -477,19 +479,21 @@ class StudioBackend:
         }
 
     def run_demo_trace(self, prompt: str, *, randomize_count: int = 4, seed: int = 42) -> dict[str, Any]:
-        with self._lock:
-            run_id = hashlib.sha256(f"{prompt}:{seed}:{len(self.cordis.mounted_names())}".encode()).hexdigest()[:10]
-            out_dir = self.work_dir / f"demo_{run_id}"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            vlm = _DemoSelfCorrectingVLM(self.catalog, prompt)
-            agent = SceneAgent(vlm, catalog=self.catalog, cordis=self.cordis, max_turns=6)
-            result = agent.run(
-                prompt,
-                output_dir=out_dir,
-                randomize_count=randomize_count,
-                seed=seed,
-            )
-            return self._package_agent_result(result, title="高保真餐厨桌面 · 自纠闭环")
+        ctx = self._snapshot_cordis_context(no_plugins=False)
+        run_id = hashlib.sha256(
+            f"{prompt}:{seed}:{len(ctx.mounted_names())}:{uuid4().hex}".encode()
+        ).hexdigest()[:10]
+        out_dir = self.work_dir / f"demo_{run_id}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        vlm = _DemoSelfCorrectingVLM(self.catalog, prompt)
+        agent = SceneAgent(vlm, catalog=self.catalog, cordis=ctx, max_turns=6)
+        result = agent.run(
+            prompt,
+            output_dir=out_dir,
+            randomize_count=randomize_count,
+            seed=seed,
+        )
+        return self._package_agent_result(result, title="高保真餐厨桌面 · 自纠闭环")
 
     def run_generate(
         self,
@@ -524,25 +528,25 @@ class StudioBackend:
                 p.write_bytes(raw)
                 saved_images.append(p)
 
-        with self._lock:
-            ctx = CordisContext() if no_plugins else self.cordis
-            out_dir = self.work_dir / f"gen_{hashlib.sha256(prompt.encode()).hexdigest()[:10]}"
-            turns = 6 if mode == "naked" else 12
-            agent = SceneAgent(
-                LLMClient(cfg),
-                catalog=self.catalog,
-                cordis=ctx,
-                max_turns=turns,
-                mode=mode,
-            )
-            result = agent.run(
-                prompt,
-                images=saved_images,
-                output_dir=out_dir,
-                randomize_count=randomize_count,
-                seed=seed,
-            )
-            return self._package_agent_result(result, title=prompt[:32])
+        ctx = self._snapshot_cordis_context(no_plugins=no_plugins)
+        gen_tag = hashlib.sha256(f"{prompt}:{uuid4().hex}".encode()).hexdigest()[:10]
+        out_dir = self.work_dir / f"gen_{gen_tag}"
+        turns = 6 if mode == "naked" else 12
+        agent = SceneAgent(
+            LLMClient(cfg),
+            catalog=self.catalog,
+            cordis=ctx,
+            max_turns=turns,
+            mode=mode,
+        )
+        result = agent.run(
+            prompt,
+            images=saved_images,
+            output_dir=out_dir,
+            randomize_count=randomize_count,
+            seed=seed,
+        )
+        return self._package_agent_result(result, title=prompt[:32])
 
     def _package_agent_result(self, result: Any, *, title: str) -> dict[str, Any]:
         # Copy generated renders under self.render_dir so /renders/<rel> serves them cleanly.
@@ -571,7 +575,8 @@ class StudioBackend:
                         except ValueError:
                             pass
 
-        self.latest_trace = trace_dict
+        with self._lock:
+            self.latest_trace = trace_dict
         if result.xml and result.xml.strip():
             try:
                 analysis_dict = analyze_xml_spatial(result.xml, crosscheck_mujoco=True).to_dict()
@@ -606,6 +611,7 @@ class StudioBackend:
                     "xml_sha256": var.xml_sha256,
                     "max_penetration_m": var.max_penetration_m,
                     "attempts_used": var.attempts_used,
+                    "valid": var.valid,
                     "thumb_url": vrenders[0]["url"] if vrenders else None,
                 }
             )
@@ -651,6 +657,7 @@ class StudioBackend:
                     "xml_sha256": var.xml_sha256,
                     "max_penetration_m": var.max_penetration_m,
                     "attempts_used": var.attempts_used,
+                    "valid": var.valid,
                     "thumb_url": vrenders[0]["url"] if vrenders else None,
                 }
             )

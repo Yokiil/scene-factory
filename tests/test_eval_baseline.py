@@ -5,8 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import pytest
-
+from conftest import require_mujoco
 from scene_factory.core import (
     EvalCase,
     LLMConfig,
@@ -116,7 +115,7 @@ def test_plausibility_evaluator_distinguishes_collision_floating_oob_and_valid(t
     assert "scale_anomaly" in rep_scale.failure_reasons
 
     # 4. Full valid scene when MuJoCo is available
-    pytest.importorskip("mujoco")
+    require_mujoco()
     valid_xml = """<mujoco><worldbody>
       <geom type="plane" pos="0 0 0" size="3 3 0.05"/>
       <body name="table" pos="0 0 0.375"><geom type="box" size="0.45 0.35 0.375"/></body>
@@ -183,3 +182,39 @@ def test_spatial_defaults_childclass_worldbody_fixture_and_rotated_support() -> 
     )
     assert rep_rot_oob.has_out_of_bounds is True
     assert "plate_on_rotated" in rep_rot_oob.out_of_bounds_bodies
+
+
+def test_sspace_pairwise_relation_accuracy_detects_depth_y_inversion() -> None:
+    ref_xml = """<mujoco><worldbody>
+      <geom type="plane" size="3 3 0.05"/>
+      <body name="table" pos="0 0 0.375"><geom type="box" size="0.45 0.35 0.375"/></body>
+      <body name="plate" pos="-0.22 -0.14 0.77"><freejoint/><geom type="cylinder" size="0.09 0.015"/></body>
+      <body name="bowl" pos="0.20 -0.12 0.78"><freejoint/><geom type="cylinder" size="0.07 0.025"/></body>
+      <body name="mug" pos="-0.18 0.16 0.80"><freejoint/><geom type="cylinder" size="0.04 0.05"/></body>
+      <body name="bottle" pos="0.24 0.18 0.84"><freejoint/><geom type="cylinder" size="0.035 0.09"/></body>
+    </worldbody></mujoco>"""
+    anchors = (
+        ("plate", ("plate", "dish")),
+        ("bowl", ("bowl",)),
+        ("mug", ("mug", "cup")),
+        ("bottle", ("bottle",)),
+    )
+    rep_aligned = evaluate_scene_plausibility(ref_xml, reference_xml=ref_xml, semantic_anchors=anchors)
+    assert rep_aligned.sspace_total_relations >= 6
+    assert rep_aligned.sspace_relation_accuracy == 1.0
+    assert rep_aligned.sspace_flipped_relations == []
+
+    # Invert Y depth coordinates (foreground <-> background mirror flip)
+    inverted_y_xml = """<mujoco><worldbody>
+      <geom type="plane" size="3 3 0.05"/>
+      <body name="table" pos="0 0 0.375"><geom type="box" size="0.45 0.35 0.375"/></body>
+      <body name="plate" pos="-0.22 0.14 0.77"><freejoint/><geom type="cylinder" size="0.09 0.015"/></body>
+      <body name="bowl" pos="0.20 0.12 0.78"><freejoint/><geom type="cylinder" size="0.07 0.025"/></body>
+      <body name="mug" pos="-0.18 -0.16 0.80"><freejoint/><geom type="cylinder" size="0.04 0.05"/></body>
+      <body name="bottle" pos="0.24 -0.18 0.84"><freejoint/><geom type="cylinder" size="0.035 0.09"/></body>
+    </worldbody></mujoco>"""
+    rep_flipped = evaluate_scene_plausibility(inverted_y_xml, reference_xml=ref_xml, semantic_anchors=anchors)
+    assert rep_flipped.sspace_relation_accuracy is not None
+    assert rep_flipped.sspace_relation_accuracy < 1.0
+    assert any(tag.startswith("Y(") for tag in rep_flipped.sspace_flipped_relations)
+

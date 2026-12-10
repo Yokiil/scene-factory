@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import require_mujoco
 from scene_factory.cli import main as cli_main
 from scene_factory.core import create_base_xml
 from scene_factory.plugin_api import run_stdio_server
@@ -80,7 +81,7 @@ def test_cli_assets_plugins_verify_and_randomize(tmp_path: Path, capsys: pytest.
     plugins_out = json.loads(capsys.readouterr().out)
     assert len(plugins_out["plugins"]) >= 2
 
-    pytest.importorskip("mujoco")
+    require_mujoco()
     xml_path = tmp_path / "base.xml"
     xml_path.write_text(
         create_base_xml("cli_demo").replace(
@@ -98,3 +99,41 @@ def test_cli_assets_plugins_verify_and_randomize(tmp_path: Path, capsys: pytest.
     rnd_out = json.loads(capsys.readouterr().out)
     assert rnd_out["stats"]["generated_count"] == 3
     assert len(list(rnd_dir.glob("variant_*.xml"))) == 3
+
+
+def test_mcp_verify_emits_image_blocks_when_rendered(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scene_factory.core.verifier import VerificationReport
+    from scene_factory.plugin_api import mcp_server as mcp_mod
+
+    fake_report = VerificationReport(
+        compiled=True,
+        xml_sha256="deadbeef",
+        settled_stable=True,
+        score=1.0,
+        renders=[
+            {
+                "camera": "cam_front",
+                "width": 64,
+                "height": 48,
+                "sha256": "abc123",
+                "png_base64": "iVBORw0KGgo=",
+            }
+        ],
+    )
+    monkeypatch.setattr(mcp_mod, "verify_mujoco_xml", lambda *a, **kw: fake_report)
+
+    req = {
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/call",
+        "params": {"name": "verify_mujoco_xml", "arguments": {"xml": "<mujoco/>", "render": True}},
+    }
+    stdin = io.StringIO(json.dumps(req) + "\n")
+    stdout = io.StringIO()
+    assert run_stdio_server(stdin=stdin, stdout=stdout) == 0
+    reply = json.loads(stdout.getvalue().strip())
+    blocks = reply["result"]["content"]
+    assert len(blocks) == 2
+    assert blocks[0]["type"] == "text"
+    assert blocks[1] == {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}
+

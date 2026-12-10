@@ -25,6 +25,25 @@ from typing import Any
 
 _GL_PROBE_CACHE: dict[tuple[int, str, str, str], str | None] = {}
 _GL_RENDER_LOCK = threading.Lock()
+_MUJOCO_AVAILABLE_CACHE: bool | None = None
+_MUJOCO_IMPORT_ERROR: str = ""
+
+
+def is_mujoco_available() -> bool:
+    """Return True iff `mujoco` and `numpy` can both be imported and initialized cleanly."""
+    global _MUJOCO_AVAILABLE_CACHE, _MUJOCO_IMPORT_ERROR
+    if _MUJOCO_AVAILABLE_CACHE is not None:
+        return _MUJOCO_AVAILABLE_CACHE
+    try:
+        _configure_headless_gl_env()
+        importlib.import_module("mujoco")
+        importlib.import_module("numpy")
+        _MUJOCO_AVAILABLE_CACHE = True
+        _MUJOCO_IMPORT_ERROR = ""
+    except Exception as exc:
+        _MUJOCO_AVAILABLE_CACHE = False
+        _MUJOCO_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
+    return _MUJOCO_AVAILABLE_CACHE
 
 
 def _configure_headless_gl_env() -> None:
@@ -216,16 +235,14 @@ def verify_mujoco_xml(
     except ET.ParseError as exc:
         return VerificationReport(compiled=False, xml_sha256=xml_sha, error=f"XML parse error: {exc}")
 
-    try:
-        _configure_headless_gl_env()
-        mujoco = importlib.import_module("mujoco")
-        np = importlib.import_module("numpy")
-    except Exception as exc:
+    if not is_mujoco_available():
         return VerificationReport(
             compiled=False,
             xml_sha256=xml_sha,
-            error=f"MuJoCo runtime unavailable: {type(exc).__name__}: {exc}",
+            error=f"MuJoCo runtime unavailable: {_MUJOCO_IMPORT_ERROR}",
         )
+    mujoco = importlib.import_module("mujoco")
+    np = importlib.import_module("numpy")
 
     try:
         model = mujoco.MjModel.from_xml_string(xml)
