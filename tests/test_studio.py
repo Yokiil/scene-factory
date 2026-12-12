@@ -141,10 +141,11 @@ def test_studio_isolated_cordis_snapshot_and_app_js_html_escaping(tmp_path: Path
     backend = StudioBackend(work_dir=tmp_path)
     snap = backend._snapshot_cordis_context(no_plugins=False)
     before = set(snap.mounted_names())
+    target_state = "xml_spatial_hint" not in before
     # Mutating backend's live Cordis state must not mutate an in-flight run's isolated snapshot.
-    backend.toggle_cordis_plugin("xml_spatial_hint", True)
+    backend.toggle_cordis_plugin("xml_spatial_hint", target_state)
     assert set(snap.mounted_names()) == before
-    assert "xml_spatial_hint" in backend.cordis.mounted_names()
+    assert ("xml_spatial_hint" in backend.cordis.mounted_names()) is target_state
 
     app_js = (
         Path(__file__).resolve().parents[1] / "scene_factory" / "studio" / "static" / "app.js"

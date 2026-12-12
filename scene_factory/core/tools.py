@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 from typing import Any, Sequence
 
-from .assets import AssetCatalog
+from ..spatial.geometry import (
+    GeomOBB,
+    _add,
+    _camera_frame,
+    _mat_cols,
+    _mat_vec,
+    analyze_xml_spatial,
+    geom_contains_xy,
+    geom_signed_distance,
+)
+from .assets import AssetCatalog, sanitize_mjcf_name
+from .image_ops import crop_and_annotate_image
 from .mjcf import (
     FragmentCache,
     create_base_xml,
     inspect_xml_summary,
     merge_fragment,
     patch_xml,
+    set_xml_camera,
 )
 from .randomizer import RandomizedVariant, randomize_xml
-from .verifier import VerificationReport, verify_mujoco_xml
+from .verifier import VerificationReport, settle_xml_poses, verify_mujoco_xml
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -44,14 +58,76 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "insert_asset",
             "description": (
-                "Insert (or replace by name) a local library asset into the current MuJoCo XML "
-                "with full multi-part convex mesh geometry when available. Automatically reuses "
-                "cached fragments for speed and low token cost."
+                "Insert (or replace by name) one or multiple local 3D library assets into the current "
+                "MuJoCo XML with full 3D mesh & multi-part collision geometry. For multi-object scenes, "
+                "pass `items: [{asset_id, name, support, surface_uv, ...}, ...]` to insert an entire "
+                "support hierarchy sequentially in ONE turn (put supporters before supported items). "
+                "Supports explicit world `pos: [x, y, z]` OR relative surface placement via `support` "
+                "('floor' or supporter body name) + `surface_uv: [u, v]` in [-1, 1] (u: -1 left to +1 "
+                "right; v: -1 front/near-camera/lower-in-image to +1 back/far-from-camera/higher-in-image) "
+                "with automatic resting Z height and collision avoidance."
             ),
             "parameters": {
                 "type": "object",
-                "required": ["asset_id", "name", "pos"],
                 "properties": {
+                    "items": {
+                        "type": "array",
+                        "description": (
+                            "Optional batch list of assets to insert sequentially in one call "
+                            "(recommended whenever placing 2+ objects). Each element accepts the same "
+                            "fields (`asset_id`, `name`, `support`, `support_surface`, `surface_uv`, "
+                            "`surface_xy`, `pos`, `yaw_deg`, `dynamic`, `scale`, etc.)."
+                        ),
+                        "items": {
+                            "type": "object",
+                            "required": ["asset_id", "name"],
+                            "properties": {
+                                "asset_id": {"type": "string"},
+                                "name": {"type": "string"},
+                                "pos": {
+                                    "type": "array",
+                                    "items": {"type": "number"},
+                                    "minItems": 3,
+                                    "maxItems": 3,
+                                },
+                                "support": {"type": "string"},
+                                "support_surface": {"type": "string"},
+                                "relation": {
+                                    "type": "string",
+                                    "enum": ["on", "inside", "pack_inside", "stack_on", "lean_on"],
+                                    "description": (
+                                        "Contact relation with `support`: 'on' (default tabletop/floor), "
+                                        "'inside'/'pack_inside' (place/pack inside concave plate/bowl inner well "
+                                        "avoiding sloped rim), 'stack_on' (CoM-stabilized vertical stack on another "
+                                        "item), or 'lean_on' (3D tilted utensil/food leaning against rim/edge)."
+                                    ),
+                                },
+                                "tilt_deg": {
+                                    "type": "number",
+                                    "description": "Optional 3D pitch angle in degrees (12..45) when `relation='lean_on'`.",
+                                },
+                                "surface_uv": {
+                                    "type": "array",
+                                    "items": {"type": "number"},
+                                    "minItems": 2,
+                                    "maxItems": 2,
+                                },
+                                "surface_xy": {
+                                    "type": "array",
+                                    "items": {"type": "number"},
+                                    "minItems": 2,
+                                    "maxItems": 2,
+                                },
+                                "yaw_deg": {"type": "number", "default": 0.0},
+                                "dynamic": {"type": "boolean", "default": True},
+                                "scale": {"type": "number", "default": 1.0},
+                                "clearance_m": {"type": "number", "default": 0.002},
+                                "avoid_collisions": {"type": "boolean", "default": True},
+                                "mass_kg": {"type": "number"},
+                                "friction": {"type": "number"},
+                            },
+                        },
+                    },
                     "asset_id": {"type": "string"},
                     "name": {"type": "string", "description": "Unique MuJoCo body name in the scene."},
                     "pos": {
@@ -59,11 +135,57 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "items": {"type": "number"},
                         "minItems": 3,
                         "maxItems": 3,
-                        "description": "[x, y, z] body origin in meters.",
+                        "description": "[x, y, z] body origin in meters (optional when `support` is set).",
+                    },
+                    "support": {
+                        "type": "string",
+                        "description": "'floor' or existing supporter body name (e.g. 'coffee_table', 'cutting_board').",
+                    },
+                    "support_surface": {
+                        "type": "string",
+                        "description": "Optional surface name on multi-tier furniture (e.g. 'top', 'seat', 'lower', 'middle', 'upper').",
+                    },
+                    "relation": {
+                        "type": "string",
+                        "enum": ["on", "inside", "pack_inside", "stack_on", "lean_on"],
+                        "default": "on",
+                        "description": (
+                            "Contact relation with `support`: 'on' (default), 'inside'/'pack_inside' "
+                            "(pack inside concave plate/bowl inner well without riding the rim), "
+                            "'stack_on' (CoM-stabilized stack), or 'lean_on' (3D angled leaning pose)."
+                        ),
+                    },
+                    "tilt_deg": {
+                        "type": "number",
+                        "description": "Optional 3D pitch angle in degrees (12..45) for `relation='lean_on'`.",
+                    },
+                    "settle": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": (
+                            "If true, run quasi-static MuJoCo Drop-and-Settle right after insertion "
+                            "and bake settled 6-DoF equilibrium poses (pos + quat) into the XML."
+                        ),
+                    },
+                    "surface_uv": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "[u, v] normalized in [-1, 1] on supporter: u=-1 left..+1 right; v=-1 front(near)..+1 back(far).",
+                    },
+                    "surface_xy": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "[dx, dy] offset in meters from supporter surface center.",
                     },
                     "yaw_deg": {"type": "number", "default": 0.0},
                     "dynamic": {"type": "boolean", "default": True},
                     "scale": {"type": "number", "default": 1.0},
+                    "clearance_m": {"type": "number", "default": 0.002},
+                    "avoid_collisions": {"type": "boolean", "default": True},
                     "mass_kg": {"type": "number"},
                     "friction": {"type": "number"},
                     "rgba": {
@@ -72,6 +194,40 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "minItems": 4,
                         "maxItems": 4,
                     },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "configure_camera",
+            "description": (
+                "Align a scene camera viewpoint (e.g. to match a reference image's viewing angle "
+                "and framing) using intuitive spherical angles or presets ('front', 'front_right', "
+                "'front_left', 'top') without hand-computing orthonormal xyaxes vectors."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "default": "cam_overview"},
+                    "preset": {
+                        "type": "string",
+                        "enum": ["front", "front_right", "front_left", "top", "back"],
+                    },
+                    "azimuth_deg": {
+                        "type": "number",
+                        "description": "-90 = front (-Y looking +Y), -45 = front-right oblique, -135 = front-left.",
+                    },
+                    "elevation_deg": {"type": "number", "description": "Camera elevation angle in degrees (e.g. 25..45)."},
+                    "distance_m": {"type": "number", "description": "Distance from lookat target in meters (auto-framed if omitted)."},
+                    "lookat": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 3,
+                        "maxItems": 3,
+                    },
+                    "fovy": {"type": "number"},
                 },
             },
         },
@@ -152,6 +308,57 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "settle_scene",
+            "description": (
+                "Run quasi-static overdamped MuJoCo physics settling ('Drop-and-Settle') and bake the "
+                "resulting equilibrium 6-DoF poses (`pos` + `quat`) back into the current XML. Highly "
+                "recommended after placing food inside concave plates/bowls, multi-item stacking, or "
+                "`relation='lean_on'` utensils so objects nestle naturally with near-zero drift."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "steps": {"type": "integer", "minimum": 30, "maximum": 600, "default": 220},
+                    "target_bodies": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional subset of dynamic body names to settle (freezes other bodies).",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_image_crop",
+            "description": (
+                "Crop and magnify a region `[x_min, y_min, x_max, y_max]` (normalized 0..1, top-left=(0,0), "
+                "bottom-right=(1,1)) of the reference image, overlaying a `surface_uv` coordinate ruler "
+                "(`U=-1..+1` left-to-right, `V=+1 FAR` at top to `V=-1 NEAR` at bottom). Use this to zoom "
+                "into plates, bowls, trays, or cluttered clusters to see exact food stacking & relative UVs."
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["bbox_norm"],
+                "properties": {
+                    "bbox_norm": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "[x_min, y_min, x_max, y_max] in normalized [0, 1] image coordinates.",
+                    },
+                    "label": {"type": "string", "description": "Short label, e.g. 'plate_closeup'."},
+                    "image_index": {"type": "integer", "minimum": 0, "default": 0},
+                    "draw_uv_grid": {"type": "boolean", "default": True},
+                },
+            },
+        },
+    },
 ]
 
 
@@ -165,9 +372,797 @@ class SceneWorkspace:
     xml: str = field(default_factory=create_base_xml)
     modified: bool = False
     render_root: Path | None = None
+    reference_images: tuple[Path, ...] = ()
     verify_count: int = 0
+    crop_count: int = 0
     last_verification: VerificationReport | None = None
     variants: list[RandomizedVariant] = field(default_factory=list)
+    body_assets: dict[str, tuple[str, float]] = field(default_factory=dict)
+    body_supports: dict[str, str] = field(default_factory=dict)
+
+
+def _translate_bodies_in_xml(
+    scene_xml: str,
+    body_names: Sequence[str],
+    delta: tuple[float, float, float],
+) -> tuple[str, list[str]]:
+    """Translate top-level `<worldbody><body name=.../>` entries by `delta`."""
+    import xml.etree.ElementTree as ET
+    from .mjcf import format_xml
+
+    targets = set(body_names)
+    if not targets or (abs(delta[0]) < 1e-7 and abs(delta[1]) < 1e-7 and abs(delta[2]) < 1e-7):
+        return scene_xml, []
+    root = ET.fromstring(scene_xml)
+    world = root.find("worldbody")
+    if world is None:
+        return scene_xml, []
+    moved: list[str] = []
+    for body in world.findall("body"):
+        bn = body.attrib.get("name", "")
+        if bn in targets:
+            parts = [float(v) for v in body.attrib.get("pos", "0 0 0").split()]
+            while len(parts) < 3:
+                parts.append(0.0)
+            nx, ny, nz = parts[0] + delta[0], parts[1] + delta[1], parts[2] + delta[2]
+            body.set("pos", f"{nx:.6g} {ny:.6g} {nz:.6g}")
+            moved.append(bn)
+    return (format_xml(root) if moved else scene_xml), moved
+
+
+_SURFACE_ALIASES: dict[str, tuple[str, ...]] = {
+    "bottom": ("lower", "shelf_0", "bottom"),
+    "bottom_tier": ("lower", "shelf_0", "bottom"),
+    "lower": ("lower", "shelf_0"),
+    "mid": ("middle", "shelf_1"),
+    "middle": ("middle", "shelf_1"),
+    "middle_tier": ("middle", "shelf_1"),
+    "upper": ("upper", "top", "shelf_2"),
+    "top_tier": ("upper", "top"),
+    "top": ("top", "upper", "cooktop", "seat"),
+    "seat": ("seat", "top"),
+}
+
+
+def _lean_quat_wxyz(
+    azimuth_rad: float,
+    tilt_deg: float,
+    pre_yaw_deg: float = 0.0,
+) -> tuple[float, float, float, float]:
+    """Compute quaternion `Rz(azimuth) * Ry(-tilt) * Rz(pre_yaw)` so lower end dips inward & upper end rises outward."""
+    def _qmul(
+        a: tuple[float, float, float, float],
+        b: tuple[float, float, float, float],
+    ) -> tuple[float, float, float, float]:
+        aw, ax_q, ay_q, az_q = a
+        bw, bx_q, by_q, bz_q = b
+        return (
+            aw * bw - ax_q * bx_q - ay_q * by_q - az_q * bz_q,
+            aw * bx_q + ax_q * bw + ay_q * bz_q - az_q * by_q,
+            aw * by_q - ax_q * bz_q + ay_q * bw + az_q * bx_q,
+            aw * bz_q + ax_q * by_q - ay_q * bx_q + az_q * bw,
+        )
+
+    qz_az = (math.cos(azimuth_rad / 2.0), 0.0, 0.0, math.sin(azimuth_rad / 2.0))
+    t_rad = -math.radians(float(tilt_deg))
+    qy_t = (math.cos(t_rad / 2.0), 0.0, math.sin(t_rad / 2.0), 0.0)
+    p_rad = math.radians(float(pre_yaw_deg))
+    qz_pre = (math.cos(p_rad / 2.0), 0.0, 0.0, math.sin(p_rad / 2.0))
+    q = _qmul(_qmul(qz_az, qy_t), qz_pre)
+    n = math.sqrt(sum(v * v for v in q)) or 1.0
+    return (q[0] / n, q[1] / n, q[2] / n, q[3] / n)
+
+
+def _camera_horizontal_axes(scene_xml: str, sp: Any) -> tuple[tuple[float, float], tuple[float, float]]:
+    import xml.etree.ElementTree as ET
+
+    try:
+        root_el = ET.fromstring(scene_xml)
+        compiler = root_el.find("compiler")
+        ang_deg = compiler is None or compiler.attrib.get("angle", "degree").lower() != "radian"
+        eseq = compiler.attrib.get("eulerseq", "xyz") if compiler is not None else "xyz"
+        _, cam_right, _, cam_fwd = _camera_frame(
+            root_el, sp.bodies, angle_degrees=ang_deg, eulerseq=eseq
+        )
+        rn = math.hypot(cam_right[0], cam_right[1])
+        cam_rx, cam_ry = (cam_right[0] / rn, cam_right[1] / rn) if rn > 1e-6 else (1.0, 0.0)
+        fn = math.hypot(cam_fwd[0], cam_fwd[1])
+        cam_fx, cam_fy = (cam_fwd[0] / fn, cam_fwd[1] / fn) if fn > 1e-6 else (-cam_ry, cam_rx)
+        return (cam_rx, cam_ry), (cam_fx, cam_fy)
+    except Exception:
+        return (1.0, 0.0), (0.0, 1.0)
+
+
+def _uv_to_supporter_local_xy(
+    u: float,
+    v: float,
+    ax: tuple[float, float, float],
+    ay: tuple[float, float, float],
+    hx_lim: float,
+    hy_lim: float,
+    cam_r: tuple[float, float],
+    cam_f: tuple[float, float],
+) -> tuple[float, float]:
+    dot_ax_r = ax[0] * cam_r[0] + ax[1] * cam_r[1]
+    dot_ay_r = ay[0] * cam_r[0] + ay[1] * cam_r[1]
+    if abs(dot_ax_r) >= abs(dot_ay_r):
+        sx_sign = 1.0 if dot_ax_r >= 0.0 else -1.0
+        dot_ay_f = ay[0] * cam_f[0] + ay[1] * cam_f[1]
+        sy_sign = 1.0 if dot_ay_f >= 0.0 else -1.0
+        return sx_sign * u * hx_lim, sy_sign * v * hy_lim
+    sy_sign = 1.0 if dot_ay_r >= 0.0 else -1.0
+    dot_ax_f = ax[0] * cam_f[0] + ax[1] * cam_f[1]
+    sx_sign = 1.0 if dot_ax_f >= 0.0 else -1.0
+    return sx_sign * v * hx_lim, sy_sign * u * hy_lim
+
+
+def _pack_cavity_items_2d(
+    radii: Sequence[float],
+    anchors_uv: Sequence[tuple[float, float]],
+    well_radius_m: float,
+    opening_radius_m: float,
+) -> list[tuple[float, float]]:
+    """Jointly pack `M >= 2` items inside a circular/elliptical concave container inner well.
+
+    Minimizes pairwise soft-sphere overlap + rim boundary violation while preserving relative
+    camera-aligned `surface_uv` ordering (`u` left->right, `v` near->far).
+    """
+    m = len(radii)
+    if m == 0:
+        return []
+    area_need = math.sqrt(sum(r * r for r in radii))
+    r_bound = max(well_radius_m, min(opening_radius_m * 0.90, 1.16 * area_need))
+
+    pts: list[list[float]] = []
+    targets: list[tuple[float, float]] = []
+    for idx, (r_i, (u_i, v_i)) in enumerate(zip(radii, anchors_uv)):
+        lim_i = max(0.005, r_bound - r_i * 0.72)
+        if abs(u_i) < 1e-3 and abs(v_i) < 1e-3 and m > 1:
+            ang = idx * (2.0 * math.pi / m)
+            tx, ty = 0.45 * lim_i * math.cos(ang), 0.45 * lim_i * math.sin(ang)
+        else:
+            tx, ty = u_i * lim_i, v_i * lim_i
+            d_t = math.hypot(tx, ty)
+            if d_t > lim_i and d_t > 1e-6:
+                tx, ty = tx * (lim_i / d_t), ty * (lim_i / d_t)
+        pts.append([tx, ty])
+        targets.append((tx, ty))
+
+    for _ in range(90):
+        # 1) Pairwise separation
+        for i in range(m):
+            for j in range(i + 1, m):
+                dx = pts[j][0] - pts[i][0]
+                dy = pts[j][1] - pts[i][1]
+                d = math.hypot(dx, dy)
+                min_d = radii[i] + radii[j] + 0.0035
+                if d < min_d:
+                    if d < 1e-6:
+                        ang = (i + j + 1) * 1.1
+                        ux, uy = math.cos(ang), math.sin(ang)
+                    else:
+                        ux, uy = dx / d, dy / d
+                    push = 0.52 * (min_d - d)
+                    pts[i][0] -= ux * push
+                    pts[i][1] -= uy * push
+                    pts[j][0] += ux * push
+                    pts[j][1] += uy * push
+        # 2) Weak anchor spring + circular cavity well clamping
+        for i in range(m):
+            pts[i][0] += 0.06 * (targets[i][0] - pts[i][0])
+            pts[i][1] += 0.06 * (targets[i][1] - pts[i][1])
+            lim_i = max(0.004, r_bound - radii[i] * 0.68)
+            d_c = math.hypot(pts[i][0], pts[i][1])
+            if d_c > lim_i and d_c > 1e-6:
+                scale_c = lim_i / d_c
+                pts[i][0] *= scale_c
+                pts[i][1] *= scale_c
+
+    return [(p[0], p[1]) for p in pts]
+
+
+def resolve_lean_placement(
+    scene_xml: str,
+    catalog: AssetCatalog,
+    fragments: FragmentCache,
+    *,
+    asset_id: str,
+    body_name: str,
+    support: str,
+    surface_uv: Sequence[float] | None = None,
+    yaw_deg: float | None = None,
+    tilt_deg: float | None = None,
+    dynamic: bool = True,
+    scale: float = 1.0,
+    clearance_m: float = 0.0015,
+    body_assets: dict[str, tuple[str, float]] | None = None,
+) -> tuple[tuple[float, float, float], tuple[float, float, float, float], list[float]]:
+    """Resolve a 3D pitched `relation='lean_on'` pose `(pos, quat_wxyz, nudge_xy)` on a rim or edge."""
+    entry = catalog.get(asset_id)
+    sp = analyze_xml_spatial(scene_xml)
+    obj_sx, obj_sy, obj_sz = (d * scale for d in entry.bbox_m)
+    clean_bname = sanitize_mjcf_name(body_name)
+
+    sup_clean = support.strip()
+    sup_key = sup_clean if sup_clean in sp.bodies else sanitize_mjcf_name(sup_clean)
+    if sup_key not in sp.bodies:
+        raise KeyError(
+            f"support body {support!r} not found in current XML (existing bodies: {sorted(k for k in sp.bodies if k != '_world_static')})"
+        )
+    sup_body = sp.bodies[sup_key]
+    ax, ay, _ = _mat_cols(sup_body.world_rotation)
+
+    sup_scale = 1.0
+    sup_cavity: dict[str, Any] | None = None
+    if body_assets and sup_key in body_assets:
+        sup_aid, sup_scale = body_assets[sup_key]
+        sup_cavity = catalog.get(sup_aid).cavity
+
+    if sup_cavity is not None:
+        cc = (
+            float(sup_cavity["center_xy"][0]) * sup_scale,
+            float(sup_cavity["center_xy"][1]) * sup_scale,
+            float(sup_cavity["well_bottom_z"]) * sup_scale,
+        )
+        anchor_w = _add(sup_body.world_pos, _mat_vec(sup_body.world_rotation, cc))
+        r_well = float(sup_cavity["well_radius_m"]) * sup_scale
+        r_open = float(sup_cavity["opening_radius_m"]) * sup_scale
+        z_floor_w = anchor_w[2]
+        z_rim_w = sup_body.world_pos[2] + float(sup_cavity["rim_z"]) * sup_scale
+    else:
+        anchor_w = (sup_body.world_center[0], sup_body.world_center[1], sup_body.aabb_max[2])
+        r_well = 0.6 * min(sup_body.aabb_half_extents[0], sup_body.aabb_half_extents[1])
+        r_open = 0.88 * min(sup_body.aabb_half_extents[0], sup_body.aabb_half_extents[1])
+        z_floor_w = sup_body.aabb_min[2]
+        z_rim_w = sup_body.aabb_max[2]
+
+    cam_r, cam_f = _camera_horizontal_axes(scene_xml, sp)
+    if surface_uv is not None and len(surface_uv) == 2 and (abs(float(surface_uv[0])) > 1e-3 or abs(float(surface_uv[1])) > 1e-3):
+        u = max(-1.0, min(1.0, float(surface_uv[0])))
+        v = max(-1.0, min(1.0, float(surface_uv[1])))
+        dir_wx = cam_r[0] * u + cam_f[0] * v
+        dir_wy = cam_r[1] * u + cam_f[1] * v
+        base_az = math.atan2(dir_wy, dir_wx)
+    elif yaw_deg is not None and abs(float(yaw_deg)) > 1e-3:
+        base_az = math.radians(float(yaw_deg))
+    else:
+        base_az = math.atan2(cam_r[1] * 0.8 + cam_f[1] * 0.35, cam_r[0] * 0.8 + cam_f[0] * 0.35)
+
+    long_is_y = obj_sy > obj_sx * 1.15
+    pre_yaw = 90.0 if long_is_y else 0.0
+    # Orient wider scoop/head end downward into the vessel (`-r, -z`) and narrower handle upward over the rim
+    parts_meta = catalog.load_mesh_parts(asset_id)
+    if parts_meta:
+        axis_idx = 1 if long_is_y else 0
+        cross_idx = 0 if long_is_y else 1
+        half_span = 0.25 * (obj_sy if long_is_y else obj_sx)
+        pos_w = 0.0
+        neg_w = 0.0
+        for pm in parts_meta:
+            if pm.get("role") != "visual":
+                continue
+            for vx in pm.get("vertices", ()):
+                if vx[axis_idx] > half_span:
+                    pos_w = max(pos_w, abs(float(vx[cross_idx])))
+                elif vx[axis_idx] < -half_span:
+                    neg_w = max(neg_w, abs(float(vx[cross_idx])))
+        if (not long_is_y and pos_w > neg_w * 1.25) or (long_is_y and neg_w > pos_w * 1.25):
+            pre_yaw += 180.0
+    long_len = max(obj_sx, obj_sy)
+    short_w = min(obj_sx, obj_sy)
+    cavity_occupied = False
+    if sup_cavity is not None:
+        for oname, obody in sp.bodies.items():
+            if oname in {clean_bname, sup_key} or not obody.dynamic:
+                continue
+            if (
+                math.hypot(obody.world_center[0] - anchor_w[0], obody.world_center[1] - anchor_w[1]) < r_open
+                and obody.aabb_min[2] < z_rim_w + 0.01
+                and obody.aabb_max[2] > z_floor_w
+            ):
+                cavity_occupied = True
+                break
+
+    if tilt_deg is not None:
+        eff_tilt = max(8.0, min(68.0, float(tilt_deg)))
+    elif sup_cavity is not None:
+        nat_tilt = math.degrees(
+            math.atan2(max(0.012, z_rim_w - z_floor_w), max(0.03, r_open + 0.75 * r_well))
+        )
+        # Ensure long utensils (`L > 1.5 * r_open`) tilt steeply enough that their CoM stays strictly
+        # inside the vessel rim fulcrum (`<= 0.66 * r_open`) when the lower tip rests inside the well.
+        r_tip_est = (-0.18 if cavity_occupied else -0.60) * r_well
+        cos_max = min(0.92, max(0.38, (0.66 * r_open - r_tip_est) / max(0.02, 0.5 * long_len)))
+        min_stable_tilt = math.degrees(math.acos(cos_max))
+        eff_tilt = max(14.0, min(66.0, max(nat_tilt, min_stable_tilt)))
+    else:
+        eff_tilt = 18.0
+    cos_t = math.cos(math.radians(eff_tilt))
+    sin_t = math.sin(math.radians(eff_tilt))
+
+    if sup_cavity is not None:
+        r_tip_target = (-0.22 if cavity_occupied else -0.62) * r_well
+        r_center = max(0.0, min(r_open * 0.64, r_tip_target + 0.48 * long_len * cos_t))
+    else:
+        r_center = max(0.01, r_open * 0.72)
+
+    other_geoms_map: dict[
+        str,
+        tuple[
+            tuple[tuple[float, float, float], tuple[float, float, float]],
+            list[tuple[GeomOBB, tuple[tuple[float, float, float], tuple[float, float, float]]]],
+        ],
+    ] = {}
+    for oname, obody in sp.bodies.items():
+        if oname == clean_bname or not obody.geoms:
+            continue
+        other_geoms_map[oname] = (
+            (obody.aabb_min, obody.aabb_max),
+            [(og, og.aabb()) for og in obody.geoms],
+        )
+
+    def _cavity_surface_z(px: float, py: float) -> float | None:
+        if sup_cavity is None:
+            return None
+        rad = math.hypot(px - anchor_w[0], py - anchor_w[1])
+        if rad <= r_well:
+            return z_floor_w
+        if rad <= r_open + 0.014:
+            t_wall = min(1.0, (rad - r_well) / max(0.004, r_open - r_well))
+            return z_floor_w + t_wall * (z_rim_w - z_floor_w)
+        return None
+
+    req_wx = anchor_w[0] + r_center * math.cos(base_az)
+    req_wy = anchor_w[1] + r_center * math.sin(base_az)
+    best_pose: tuple[tuple[float, float, float], tuple[float, float, float, float]] | None = None
+    best_score = 1e18
+
+    for az_off_deg in (0.0, 20.0, -20.0, 40.0, -40.0, 65.0, -65.0, 95.0, -95.0, 135.0, -135.0, 180.0):
+        az = base_az + math.radians(az_off_deg)
+        quat = _lean_quat_wxyz(az, eff_tilt, pre_yaw)
+        a0, b0, det0, _ = fragments.get_or_build(
+            asset_id, name=clean_bname, pos=(0.0, 0.0, 0.0), quat_wxyz=quat, dynamic=dynamic, scale=scale
+        )
+        cand_xml0 = merge_fragment(create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True)
+        cand_b0 = analyze_xml_spatial(cand_xml0).bodies.get(clean_bname)
+        if cand_b0 is None or not cand_b0.geoms:
+            continue
+        c_aabb0 = (cand_b0.aabb_min, cand_b0.aabb_max)
+        c_geoms0 = [(g, g.aabb()) for g in cand_b0.geoms]
+        cx_w = anchor_w[0] + r_center * math.cos(az)
+        cy_w = anchor_w[1] + r_center * math.sin(az)
+        ca, sa = math.cos(az), math.sin(az)
+
+        def _lean_collides(cz_w: float) -> bool:
+            if sup_cavity is not None:
+                # Exact analytical frustum check against the concave vessel's floor, sloped inner wall & rim
+                half_l = 0.5 * long_len
+                half_w = 0.42 * short_w
+                half_t = 0.5 * obj_sz
+                for s_frac in (-0.98, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 0.98):
+                    s_d = s_frac * half_l
+                    p_r = s_d * cos_t + half_t * sin_t
+                    p_z = cz_w + s_d * sin_t - half_t * cos_t
+                    for w_frac in (-1.0, 0.0, 1.0):
+                        w_d = w_frac * half_w
+                        px = cx_w + p_r * ca - w_d * sa
+                        py = cy_w + p_r * sa + w_d * ca
+                        z_surf = _cavity_surface_z(px, py)
+                        if z_surf is not None and p_z < z_surf - 0.0005:
+                            return True
+            for oname, ((o_min, o_max), o_geoms) in other_geoms_map.items():
+                if sup_cavity is not None and oname == sup_key:
+                    continue
+                tol = 0.0018 if oname == sup_key else -0.001
+                pad = max(0.0, -tol)
+                if (
+                    c_aabb0[1][0] + cx_w + pad < o_min[0]
+                    or o_max[0] + pad < c_aabb0[0][0] + cx_w
+                    or c_aabb0[1][1] + cy_w + pad < o_min[1]
+                    or o_max[1] + pad < c_aabb0[0][1] + cy_w
+                    or c_aabb0[1][2] + cz_w + pad < o_min[2]
+                    or o_max[2] + pad < c_aabb0[0][2] + cz_w
+                ):
+                    continue
+                for g0, (g0_min, g0_max) in c_geoms0:
+                    g_sh = GeomOBB(
+                        name=g0.name,
+                        body_name=g0.body_name,
+                        geom_type=g0.geom_type,
+                        center=(g0.center[0] + cx_w, g0.center[1] + cy_w, g0.center[2] + cz_w),
+                        rotation=g0.rotation,
+                        half_extents=g0.half_extents,
+                    )
+                    for og, (og_min, og_max) in o_geoms:
+                        if (
+                            g0_max[0] + cx_w + pad < og_min[0]
+                            or og_max[0] + pad < g0_min[0] + cx_w
+                            or g0_max[1] + cy_w + pad < og_min[1]
+                            or og_max[1] + pad < g0_min[1] + cy_w
+                            or g0_max[2] + cz_w + pad < og_min[2]
+                            or og_max[2] + pad < g0_min[2] + cz_w
+                        ):
+                            continue
+                        sd, _ = geom_signed_distance(g_sh, og)
+                        if sd < -tol:
+                            return True
+            return False
+
+        z_lo = z_floor_w - c_aabb0[0][2] + float(clearance_m)
+        z_hi = z_rim_w - c_aabb0[0][2] + 0.45 * long_len + 0.03
+        if not _lean_collides(z_hi):
+            lo, hi = z_lo, z_hi
+            for _ in range(11):
+                mid = 0.5 * (lo + hi)
+                if _lean_collides(mid):
+                    lo = mid
+                else:
+                    hi = mid
+            tip_world_z = hi + c_aabb0[0][2]
+            score = tip_world_z + 0.008 * abs(math.radians(az_off_deg))
+            if score < best_score:
+                best_score = score
+                best_pose = ((cx_w, cy_w, hi + float(clearance_m)), quat)
+            if az_off_deg == 0.0 and tip_world_z <= z_floor_w + 0.35 * max(0.02, z_rim_w - z_floor_w):
+                break
+
+    if best_pose is None:
+        quat = _lean_quat_wxyz(base_az, eff_tilt, pre_yaw)
+        best_pose = ((req_wx, req_wy, z_rim_w + 0.5 * obj_sz + 0.01), quat)
+
+    pos_out, quat_out = best_pose
+    return pos_out, quat_out, [round(pos_out[0] - req_wx, 5), round(pos_out[1] - req_wy, 5)]
+
+
+def resolve_support_placement(
+    scene_xml: str,
+    catalog: AssetCatalog,
+    fragments: FragmentCache,
+    *,
+    asset_id: str,
+    body_name: str,
+    support: str,
+    support_surface: str | None = None,
+    relation: str = "on",
+    surface_uv: Sequence[float] | None = None,
+    surface_xy: Sequence[float] | None = None,
+    pos_hint: Sequence[float] | None = None,
+    yaw_deg: float = 0.0,
+    dynamic: bool = True,
+    scale: float = 1.0,
+    clearance_m: float = 0.002,
+    avoid_collisions: bool = True,
+    body_assets: dict[str, tuple[str, float]] | None = None,
+) -> tuple[tuple[float, float, float], list[float]]:
+    """Resolve exact 3D resting `[x, y, z]` on a support surface with optional collision nudge."""
+    entry = catalog.get(asset_id)
+    sp = analyze_xml_spatial(scene_xml)
+    obj_sx, obj_sy, obj_sz = (d * scale for d in entry.bbox_m)
+    clean_bname = sanitize_mjcf_name(body_name)
+
+    # Pre-analyze candidate's exact collision OBBs once at origin `(0, 0, 0)` so resting-Z and
+    # spiral collision checks execute in microseconds via AABB-culled OBB math without XML reparsing.
+    a0, b0, det0, _ = fragments.get_or_build(
+        asset_id, name=clean_bname, pos=(0.0, 0.0, 0.0), yaw_deg=yaw_deg, dynamic=dynamic, scale=scale
+    )
+    cand_xml0 = merge_fragment(create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True)
+    cand_body0 = analyze_xml_spatial(cand_xml0).bodies.get(clean_bname)
+    if cand_body0 is not None and cand_body0.geoms:
+        cand_z_min_rel = cand_body0.aabb_min[2]
+        cand_center_xy_rel = (cand_body0.world_center[0], cand_body0.world_center[1])
+        cand_aabb0 = (cand_body0.aabb_min, cand_body0.aabb_max)
+        cand_geoms0 = [(g, g.aabb()) for g in cand_body0.geoms]
+    else:
+        cand_z_min_rel = -0.5 * obj_sz
+        cand_center_xy_rel = (0.0, 0.0)
+        cand_aabb0 = ((-0.5 * obj_sx, -0.5 * obj_sy, -0.5 * obj_sz), (0.5 * obj_sx, 0.5 * obj_sy, 0.5 * obj_sz))
+        cand_geoms0 = []
+
+    sup_clean = support.strip()
+    matched_surf: dict[str, Any] | None = None
+    sup_key: str | None = None
+    if sup_clean.lower() == "floor":
+        surf_center = (0.0, 0.0, 0.0)
+        ax, ay = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
+        surf_sx, surf_sy = 3.6, 3.6
+        is_floor = True
+    else:
+        sup_key = sup_clean if sup_clean in sp.bodies else sanitize_mjcf_name(sup_clean)
+        if sup_key not in sp.bodies:
+            raise KeyError(
+                f"support body {support!r} not found in current XML (existing bodies: {sorted(k for k in sp.bodies if k != '_world_static')})"
+            )
+        sup_body = sp.bodies[sup_key]
+        ax, ay, _ = _mat_cols(sup_body.world_rotation)
+        is_floor = False
+
+        # Match catalog support_surfaces or concave `cavity` (`inner_well`) metadata.
+        sup_scale = 1.0
+        sup_cavity: dict[str, Any] | None = None
+        if body_assets and sup_key in body_assets:
+            sup_aid, sup_scale = body_assets[sup_key]
+            sup_entry = catalog.get(sup_aid)
+            sup_cavity = sup_entry.cavity
+            surfs = list(sup_entry.support_surfaces)
+            if surfs and relation.lower() not in {"inside", "pack_inside"}:
+                req = (support_surface or "top").strip().lower()
+                candidates = (req, *_SURFACE_ALIASES.get(req, ()))
+                for cand in candidates:
+                    matched_surf = next(
+                        (s for s in surfs if str(s.get("name", "")).lower() == cand),
+                        None,
+                    )
+                    if matched_surf is not None:
+                        break
+                if matched_surf is None:
+                    matched_surf = surfs[-1]
+
+        rel_mode = relation.strip().lower()
+        if matched_surf is not None and matched_surf.get("center") and matched_surf.get("size"):
+            lc = tuple(float(v) * sup_scale for v in matched_surf["center"])
+            surf_center = _add(sup_body.world_pos, _mat_vec(sup_body.world_rotation, lc))  # type: ignore[arg-type]
+            surf_sx = float(matched_surf["size"][0]) * sup_scale
+            surf_sy = float(matched_surf["size"][1]) * sup_scale
+        elif sup_cavity is not None and (
+            rel_mode in {"inside", "pack_inside"}
+            or max(obj_sx, obj_sy) <= 2.0 * float(sup_cavity["opening_radius_m"]) * sup_scale * 0.96
+        ):
+            # Confine placement to the container's flat inner well (`inner_well`), expanding toward
+            # `opening_radius_m` only if the placed food/object exceeds the flat floor diameter.
+            cc_local = (
+                float(sup_cavity["center_xy"][0]) * sup_scale,
+                float(sup_cavity["center_xy"][1]) * sup_scale,
+                float(sup_cavity["well_bottom_z"]) * sup_scale,
+            )
+            surf_center = _add(sup_body.world_pos, _mat_vec(sup_body.world_rotation, cc_local))
+            well_sx = float(sup_cavity["well_size_xy"][0]) * sup_scale
+            well_sy = float(sup_cavity["well_size_xy"][1]) * sup_scale
+            open_d = 2.0 * float(sup_cavity["opening_radius_m"]) * sup_scale * 0.90
+            surf_sx = max(well_sx, min(open_d, max(obj_sx, obj_sy) + 0.02))
+            surf_sy = max(well_sy, min(open_d, max(obj_sx, obj_sy) + 0.02))
+        else:
+            top_z = sup_body.aabb_max[2]
+            if sup_body.geoms:
+                min_lx, max_lx = 1e18, -1e18
+                min_ly, max_ly = 1e18, -1e18
+                for g in sup_body.geoms:
+                    gx_cols = _mat_cols(g.rotation)
+                    rel_x = g.center[0] - sup_body.world_pos[0]
+                    rel_y = g.center[1] - sup_body.world_pos[1]
+                    cx_l = rel_x * ax[0] + rel_y * ax[1]
+                    cy_l = rel_x * ay[0] + rel_y * ay[1]
+                    rx_l = sum(
+                        abs(gx_cols[i][0] * ax[0] + gx_cols[i][1] * ax[1]) * g.half_extents[i]
+                        for i in range(3)
+                    )
+                    ry_l = sum(
+                        abs(gx_cols[i][0] * ay[0] + gx_cols[i][1] * ay[1]) * g.half_extents[i]
+                        for i in range(3)
+                    )
+                    min_lx = min(min_lx, cx_l - rx_l)
+                    max_lx = max(max_lx, cx_l + rx_l)
+                    min_ly = min(min_ly, cy_l - ry_l)
+                    max_ly = max(max_ly, cy_l + ry_l)
+                mid_lx = 0.5 * (min_lx + max_lx)
+                mid_ly = 0.5 * (min_ly + max_ly)
+                surf_center = (
+                    sup_body.world_pos[0] + ax[0] * mid_lx + ay[0] * mid_ly,
+                    sup_body.world_pos[1] + ax[1] * mid_lx + ay[1] * mid_ly,
+                    top_z,
+                )
+                surf_sx = max(max_lx - min_lx, 1e-4)
+                surf_sy = max(max_ly - min_ly, 1e-4)
+            else:
+                surf_center = (sup_body.world_center[0], sup_body.world_center[1], top_z)
+                surf_sx = 2.0 * sup_body.aabb_half_extents[0]
+                surf_sy = 2.0 * sup_body.aabb_half_extents[1]
+
+    sup_yaw_rad = math.atan2(ax[1], ax[0])
+    rel_rad = math.radians(yaw_deg) - sup_yaw_rad
+    c_y, s_y = abs(math.cos(rel_rad)), abs(math.sin(rel_rad))
+    eff_hx = 0.5 * (c_y * obj_sx + s_y * obj_sy)
+    eff_hy = 0.5 * (s_y * obj_sx + c_y * obj_sy)
+
+    margin_m = 0.002 if relation.strip().lower() in {"inside", "pack_inside"} else 0.005
+    hx_lim = max(0.0, surf_sx / 2.0 - eff_hx * (0.82 if relation.strip().lower() in {"inside", "pack_inside"} else 1.0) - margin_m)
+    hy_lim = max(0.0, surf_sy / 2.0 - eff_hy * (0.82 if relation.strip().lower() in {"inside", "pack_inside"} else 1.0) - margin_m)
+    if relation.strip().lower() == "stack_on":
+        # Clamp stacked item CoM within the core 55% of the lower item's top support footprint
+        hx_lim *= 0.55
+        hy_lim *= 0.55
+
+    if surface_uv is not None:
+        if len(surface_uv) != 2:
+            raise ValueError("surface_uv must be a 2-element [u, v] list in [-1, 1]")
+        u = max(-1.0, min(1.0, float(surface_uv[0])))
+        v = max(-1.0, min(1.0, float(surface_uv[1])))
+        cam_r, cam_f = _camera_horizontal_axes(scene_xml, sp)
+        dx_l, dy_l = _uv_to_supporter_local_xy(u, v, ax, ay, hx_lim, hy_lim, cam_r, cam_f)
+        wx = surf_center[0] + ax[0] * dx_l + ay[0] * dy_l
+        wy = surf_center[1] + ax[1] * dx_l + ay[1] * dy_l
+    elif surface_xy is not None:
+        if len(surface_xy) != 2:
+            raise ValueError("surface_xy must be a 2-element [dx, dy] list in meters")
+        dx_l = float(surface_xy[0]) if is_floor else max(-hx_lim, min(hx_lim, float(surface_xy[0])))
+        dy_l = float(surface_xy[1]) if is_floor else max(-hy_lim, min(hy_lim, float(surface_xy[1])))
+        wx = surf_center[0] + ax[0] * dx_l + ay[0] * dy_l
+        wy = surf_center[1] + ax[1] * dx_l + ay[1] * dy_l
+    elif pos_hint is not None and len(pos_hint) == 3:
+        wx, wy = float(pos_hint[0]), float(pos_hint[1])
+        rel_x, rel_y = wx - surf_center[0], wy - surf_center[1]
+        dx_l = rel_x * ax[0] + rel_y * ax[1]
+        dy_l = rel_x * ay[0] + rel_y * ay[1]
+    else:
+        dx_l, dy_l = 0.0, 0.0
+        wx, wy = surf_center[0], surf_center[1]
+
+    req_wx, req_wy = wx, wy
+    other_geoms_map: dict[
+        str,
+        tuple[
+            tuple[tuple[float, float, float], tuple[float, float, float]],
+            list[tuple[GeomOBB, tuple[tuple[float, float, float], tuple[float, float, float]]]],
+        ],
+    ] = {}
+    for oname, obody in sp.bodies.items():
+        if oname == clean_bname or not obody.geoms:
+            continue
+        other_geoms_map[oname] = (
+            (obody.aabb_min, obody.aabb_max),
+            [(og, og.aabb()) for og in obody.geoms],
+        )
+
+    def _collides_with_entry(
+        entry_val: tuple[
+            tuple[tuple[float, float, float], tuple[float, float, float]],
+            list[tuple[GeomOBB, tuple[tuple[float, float, float], tuple[float, float, float]]]],
+        ],
+        cx_w: float,
+        cy_w: float,
+        cz_w: float,
+        tol_m: float,
+    ) -> bool:
+        if not cand_geoms0:
+            return False
+        (o_min, o_max), o_geoms = entry_val
+        c_min0, c_max0 = cand_aabb0
+        pad = max(0.0, -tol_m)
+        if (
+            c_max0[0] + cx_w + pad < o_min[0]
+            or o_max[0] + pad < c_min0[0] + cx_w
+            or c_max0[1] + cy_w + pad < o_min[1]
+            or o_max[1] + pad < c_min0[1] + cy_w
+            or c_max0[2] + cz_w + pad < o_min[2]
+            or o_max[2] + pad < c_min0[2] + cz_w
+        ):
+            return False
+        for g0, (g0_min, g0_max) in cand_geoms0:
+            gx_min, gy_min, gz_min = g0_min[0] + cx_w, g0_min[1] + cy_w, g0_min[2] + cz_w
+            gx_max, gy_max, gz_max = g0_max[0] + cx_w, g0_max[1] + cy_w, g0_max[2] + cz_w
+            g_shifted: GeomOBB | None = None
+            for og, (og_min, og_max) in o_geoms:
+                if (
+                    gx_max + pad < og_min[0]
+                    or og_max[0] + pad < gx_min
+                    or gy_max + pad < og_min[1]
+                    or og_max[1] + pad < gy_min
+                    or gz_max + pad < og_min[2]
+                    or og_max[2] + pad < gz_min
+                ):
+                    continue
+                if g_shifted is None:
+                    g_shifted = GeomOBB(
+                        name=g0.name,
+                        body_name=g0.body_name,
+                        geom_type=g0.geom_type,
+                        center=(g0.center[0] + cx_w, g0.center[1] + cy_w, g0.center[2] + cz_w),
+                        rotation=g0.rotation,
+                        half_extents=g0.half_extents,
+                    )
+                sd, _ = geom_signed_distance(g_shifted, og)
+                if sd < -tol_m:
+                    return True
+        return False
+
+    clr = float(clearance_m)
+
+    def _resting_z_at(cx_w: float, cy_w: float) -> float:
+        if is_floor or sup_key is None:
+            return surf_center[2] - cand_z_min_rel + clr
+        sup_entry_val = other_geoms_map.get(sup_key)
+        if matched_surf is not None:
+            z_nom = surf_center[2] - cand_z_min_rel + clr
+            if sup_entry_val is None or not _collides_with_entry(sup_entry_val, cx_w, cy_w, z_nom, 0.003):
+                return z_nom
+            # If a custom/curved surface has local contour slightly above nominal `surf_center[2]`
+            # without an obstacle above (bounded to +12cm so multi-tier shelves stay on the same tier):
+            z_cap = z_nom + 0.12
+            if not _collides_with_entry(sup_entry_val, cx_w, cy_w, z_cap, 0.003):
+                lo, hi = z_nom, z_cap
+                for _ in range(7):
+                    mid = 0.5 * (lo + hi)
+                    if _collides_with_entry(sup_entry_val, cx_w, cy_w, mid, 0.003):
+                        lo = mid
+                    else:
+                        hi = mid
+                return hi
+            return z_nom
+        if sup_entry_val is None:
+            return surf_center[2] - cand_z_min_rel + clr
+        (_, sup_max), sup_geoms = sup_entry_val
+        probe_x = cx_w + cand_center_xy_rel[0]
+        probe_y = cy_w + cand_center_xy_rel[1]
+        under_z: float | None = None
+        for og, _ in sup_geoms:
+            inside_xy, top_z = geom_contains_xy(og, probe_x, probe_y, pad_m=0.002)
+            if inside_xy and (under_z is None or top_z > under_z):
+                under_z = top_z
+        z_low = (under_z if under_z is not None else sup_max[2]) - cand_z_min_rel + clr
+        z_high = sup_max[2] - cand_z_min_rel + clr
+        if z_low >= z_high - 1e-4 or not _collides_with_entry(sup_entry_val, cx_w, cy_w, z_low, 0.0025):
+            return z_low
+        lo, hi = z_low, z_high
+        for _ in range(8):
+            mid = 0.5 * (lo + hi)
+            if _collides_with_entry(sup_entry_val, cx_w, cy_w, mid, 0.0025):
+                lo = mid
+            else:
+                hi = mid
+        return hi
+
+    def _has_collision_at(cx_w: float, cy_w: float, cz_w: float, sibling_tol: float = -0.0015) -> bool:
+        for oname, oentry in other_geoms_map.items():
+            tol = 0.005 if (sup_key is not None and oname == sup_key) else sibling_tol
+            if _collides_with_entry(oentry, cx_w, cy_w, cz_w, tol):
+                return True
+        return False
+
+    wz = _resting_z_at(wx, wy)
+    if avoid_collisions and _has_collision_at(wx, wy, wz, sibling_tol=-0.0015):
+        max_r = (2.0 * math.hypot(hx_lim, hy_lim) + 0.04) if not is_floor else 1.20
+        step_r = 0.018
+        found = False
+        for sib_tol in (-0.0015, 0.0024):
+            r = step_r
+            while r <= max_r + 1e-6 and not found:
+                n_ang = max(16, min(64, int(math.ceil(2.0 * math.pi * r / 0.022))))
+                for k in range(n_ang):
+                    ang = k * (2.0 * math.pi / n_ang)
+                    cdx = dx_l + r * math.cos(ang)
+                    cdy = dy_l + r * math.sin(ang)
+                    if not is_floor:
+                        if abs(cdx) > hx_lim + 1e-4 or abs(cdy) > hy_lim + 1e-4:
+                            continue
+                    cwx = surf_center[0] + ax[0] * cdx + ay[0] * cdy
+                    cwy = surf_center[1] + ax[1] * cdx + ay[1] * cdy
+                    cwz = _resting_z_at(cwx, cwy)
+                    if not _has_collision_at(cwx, cwy, cwz, sibling_tol=sib_tol):
+                        wx, wy, wz = cwx, cwy, cwz
+                        found = True
+                        break
+                r += step_r
+            if not found and not is_floor:
+                for cdx, cdy in (
+                    (hx_lim, hy_lim),
+                    (hx_lim, -hy_lim),
+                    (-hx_lim, hy_lim),
+                    (-hx_lim, -hy_lim),
+                    (hx_lim, 0.0),
+                    (-hx_lim, 0.0),
+                    (0.0, hy_lim),
+                    (0.0, -hy_lim),
+                ):
+                    cwx = surf_center[0] + ax[0] * cdx + ay[0] * cdy
+                    cwy = surf_center[1] + ax[1] * cdx + ay[1] * cdy
+                    cwz = _resting_z_at(cwx, cwy)
+                    if not _has_collision_at(cwx, cwy, cwz, sibling_tol=sib_tol):
+                        wx, wy, wz = cwx, cwy, cwz
+                        found = True
+                        break
+            if found:
+                break
+
+    return (wx, wy, wz), [round(wx - req_wx, 5), round(wy - req_wy, 5)]
 
 
 class SceneToolbox:
@@ -195,7 +1190,75 @@ class SceneToolbox:
     @property
     def schemas(self) -> list[dict[str, Any]]:
         allowed_set = set(self._allowed)
-        return [s for s in TOOL_SCHEMAS if s["function"]["name"] in allowed_set]
+        has_refs = bool(self.workspace.reference_images)
+        out: list[dict[str, Any]] = []
+        for s in TOOL_SCHEMAS:
+            fname = s["function"]["name"]
+            if fname not in allowed_set:
+                continue
+            if fname == "inspect_image_crop" and not has_refs:
+                continue
+            out.append(s)
+        return out
+
+    def _pack_batch_group_if_cavity(
+        self,
+        items_copy: list[dict[str, Any]],
+        group_indices: list[int],
+        sup_norm: str,
+    ) -> None:
+        if len(group_indices) < 2 or sup_norm not in self.workspace.body_assets:
+            return
+        sup_aid, sup_scale = self.workspace.body_assets[sup_norm]
+        sup_entry = self.catalog.get(sup_aid)
+        cav = sup_entry.cavity
+        if cav is None:
+            return
+        sp = analyze_xml_spatial(self.workspace.xml)
+        if sup_norm not in sp.bodies:
+            return
+        sup_body = sp.bodies[sup_norm]
+        ax, ay, _ = _mat_cols(sup_body.world_rotation)
+        cam_r, cam_f = _camera_horizontal_axes(self.workspace.xml, sp)
+
+        radii: list[float] = []
+        anchors: list[tuple[float, float]] = []
+        for gi in group_indices:
+            it = items_copy[gi]
+            e_i = self.catalog.get(str(it["asset_id"]))
+            sc_i = float(it.get("scale", 1.0))
+            r_i = 0.46 * max(e_i.bbox_m[0], e_i.bbox_m[1]) * sc_i
+            radii.append(r_i)
+            uv_raw = it.get("surface_uv")
+            if isinstance(uv_raw, (list, tuple)) and len(uv_raw) == 2:
+                anchors.append((max(-1.0, min(1.0, float(uv_raw[0]))), max(-1.0, min(1.0, float(uv_raw[1])))))
+            else:
+                anchors.append((0.0, 0.0))
+
+        packed_cam_xy = _pack_cavity_items_2d(
+            radii,
+            anchors,
+            well_radius_m=float(cav["well_radius_m"]) * sup_scale,
+            opening_radius_m=float(cav["opening_radius_m"]) * sup_scale,
+        )
+        dot_ax_r = ax[0] * cam_r[0] + ax[1] * cam_r[1]
+        dot_ay_r = ay[0] * cam_r[0] + ay[1] * cam_r[1]
+        for gi, (um, vm) in zip(group_indices, packed_cam_xy):
+            it = dict(items_copy[gi])
+            if it.get("surface_xy") is None and it.get("pos") is None:
+                if abs(dot_ax_r) >= abs(dot_ay_r):
+                    sx_s = 1.0 if dot_ax_r >= 0.0 else -1.0
+                    sy_s = 1.0 if (ay[0] * cam_f[0] + ay[1] * cam_f[1]) >= 0.0 else -1.0
+                    dx_l, dy_l = sx_s * um, sy_s * vm
+                else:
+                    sy_s = 1.0 if dot_ay_r >= 0.0 else -1.0
+                    sx_s = 1.0 if (ax[0] * cam_f[0] + ax[1] * cam_f[1]) >= 0.0 else -1.0
+                    dx_l, dy_l = sx_s * vm, sy_s * um
+                it["surface_xy"] = [round(dx_l, 5), round(dy_l, 5)]
+                it.pop("surface_uv", None)
+                if not it.get("relation") or str(it.get("relation")).lower() == "on":
+                    it["relation"] = "inside"
+                items_copy[gi] = it
 
     def execute(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Run one tool call. Returns `(json_result, rendered_images_for_vlm)`."""
@@ -212,23 +1275,150 @@ class SceneToolbox:
                 return {"ok": True, "count": len(matches), "assets": matches}, []
 
             if name == "insert_asset":
-                pos_raw = arguments["pos"]
-                if not isinstance(pos_raw, (list, tuple)) or len(pos_raw) != 3:
-                    raise ValueError("pos must be a 3-element [x, y, z] list")
-                pos = (float(pos_raw[0]), float(pos_raw[1]), float(pos_raw[2]))
+                batch_items = arguments.get("items")
+                if isinstance(batch_items, list) and batch_items:
+                    items_work: list[dict[str, Any]] = []
+                    for idx, raw_it in enumerate(batch_items):
+                        if not isinstance(raw_it, dict):
+                            raise ValueError(f"items[{idx}] must be an object")
+                        items_work.append(dict(raw_it))
+
+                    # Group multi-item container placements by supporter for joint cavity packing
+                    groups_by_sup: dict[str, list[int]] = {}
+                    for idx, it in enumerate(items_work):
+                        sup_s = str(it.get("support") or "").strip()
+                        rel_s = str(it.get("relation") or "on").strip().lower()
+                        if sup_s and sup_s.lower() != "floor" and rel_s in {"on", "inside", "pack_inside"}:
+                            groups_by_sup.setdefault(sanitize_mjcf_name(sup_s), []).append(idx)
+                    packed_sups: set[str] = set()
+
+                    batch_results: list[dict[str, Any]] = []
+                    for idx in range(len(items_work)):
+                        sup_s = str(items_work[idx].get("support") or "").strip()
+                        if sup_s and sup_s.lower() != "floor":
+                            sn = sanitize_mjcf_name(sup_s)
+                            if sn not in packed_sups and len(groups_by_sup.get(sn, ())) >= 2:
+                                packed_sups.add(sn)
+                                self._pack_batch_group_if_cavity(items_work, groups_by_sup[sn], sn)
+                        single_res, _ = self.execute("insert_asset", items_work[idx])
+                        if not single_res.get("ok"):
+                            return {
+                                "ok": False,
+                                "failed_index": idx,
+                                "error": single_res.get("error"),
+                                "completed": batch_results,
+                            }, []
+                        batch_results.append(
+                            {
+                                k: single_res[k]
+                                for k in (
+                                    "inserted",
+                                    "resolved_pos_m",
+                                    "resolved_quat_wxyz",
+                                    "relation",
+                                    "detailed_mesh",
+                                    "collision_nudge_xy_m",
+                                    "moved_supported_children",
+                                )
+                                if k in single_res
+                            }
+                        )
+                    settle_info: dict[str, Any] | None = None
+                    if bool(arguments.get("settle", False)):
+                        settled_xml, settle_info = settle_xml_poses(self.workspace.xml)
+                        if settle_info.get("ok"):
+                            self.workspace.xml = settled_xml
+                    summary = inspect_xml_summary(self.workspace.xml)
+                    payload_batch: dict[str, Any] = {
+                        "ok": True,
+                        "inserted_count": len(batch_results),
+                        "items": batch_results,
+                        "body_count": summary["body_count"],
+                        "xml_sha256": summary["xml_sha256"],
+                    }
+                    if settle_info is not None:
+                        payload_batch["settle_report"] = settle_info
+                    return payload_batch, []
+
+                if "asset_id" not in arguments or "name" not in arguments:
+                    raise ValueError("provide either `asset_id` + `name` or non-empty `items: [...]`")
+                asset_id = str(arguments["asset_id"])
+                bname = str(arguments["name"])
+                yaw_deg = float(arguments.get("yaw_deg", 0.0))
+                dynamic = bool(arguments.get("dynamic", True))
+                scale = float(arguments.get("scale", 1.0))
+                pos_raw = arguments.get("pos")
+                support = arguments.get("support")
+                relation = str(arguments.get("relation") or "on").strip().lower()
+                quat_override: tuple[float, float, float, float] | None = None
+                nudged = [0.0, 0.0]
+
+                if support:
+                    if relation == "lean_on":
+                        pos, quat_override, nudged = resolve_lean_placement(
+                            self.workspace.xml,
+                            self.catalog,
+                            self.fragments,
+                            asset_id=asset_id,
+                            body_name=bname,
+                            support=str(support),
+                            surface_uv=arguments.get("surface_uv"),
+                            yaw_deg=arguments.get("yaw_deg"),
+                            tilt_deg=arguments.get("tilt_deg"),
+                            dynamic=dynamic,
+                            scale=scale,
+                            clearance_m=float(arguments.get("clearance_m", 0.0015)),
+                            body_assets=self.workspace.body_assets,
+                        )
+                    else:
+                        pos, nudged = resolve_support_placement(
+                            self.workspace.xml,
+                            self.catalog,
+                            self.fragments,
+                            asset_id=asset_id,
+                            body_name=bname,
+                            support=str(support),
+                            support_surface=arguments.get("support_surface"),
+                            relation=relation,
+                            surface_uv=arguments.get("surface_uv"),
+                            surface_xy=arguments.get("surface_xy"),
+                            pos_hint=pos_raw if isinstance(pos_raw, (list, tuple)) else None,
+                            yaw_deg=yaw_deg,
+                            dynamic=dynamic,
+                            scale=scale,
+                            clearance_m=float(arguments.get("clearance_m", 0.002)),
+                            avoid_collisions=bool(arguments.get("avoid_collisions", True)),
+                            body_assets=self.workspace.body_assets,
+                        )
+                else:
+                    if not isinstance(pos_raw, (list, tuple)) or len(pos_raw) != 3:
+                        raise ValueError("provide either `pos: [x, y, z]` or `support` (e.g. 'floor' or supporter body name)")
+                    pos = (float(pos_raw[0]), float(pos_raw[1]), float(pos_raw[2]))
+
+                clean_target = sanitize_mjcf_name(bname)
+                old_target_pos: tuple[float, float, float] | None = None
+                try:
+                    prev_sp = analyze_xml_spatial(self.workspace.xml)
+                    if clean_target in prev_sp.bodies:
+                        old_target_pos = prev_sp.bodies[clean_target].world_pos
+                except Exception:
+                    old_target_pos = None
+
                 rgba_raw = arguments.get("rgba")
                 rgba = tuple(float(v) for v in rgba_raw) if rgba_raw is not None else None
                 assets, body, detailed, hit = self.fragments.get_or_build(
-                    str(arguments["asset_id"]),
-                    name=str(arguments["name"]),
+                    asset_id,
+                    name=bname,
                     pos=pos,
-                    yaw_deg=float(arguments.get("yaw_deg", 0.0)),
-                    dynamic=bool(arguments.get("dynamic", True)),
-                    scale=float(arguments.get("scale", 1.0)),
+                    quat_wxyz=quat_override,
+                    yaw_deg=yaw_deg,
+                    dynamic=dynamic,
+                    scale=scale,
                     mass_kg=arguments.get("mass_kg"),
                     friction=arguments.get("friction"),
                     rgba=rgba,
                 )
+                inserted_name = str(body.attrib.get("name") or clean_target)
                 self.workspace.xml = merge_fragment(
                     self.workspace.xml,
                     assets,
@@ -236,22 +1426,88 @@ class SceneToolbox:
                     enable_multiccd=detailed,
                     replace_existing=True,
                 )
+                self.workspace.body_assets[inserted_name] = (asset_id, scale)
+                if support and str(support).strip().lower() != "floor":
+                    sup_norm = sanitize_mjcf_name(str(support).strip())
+                    if sup_norm != inserted_name:
+                        self.workspace.body_supports[inserted_name] = sup_norm
+                else:
+                    self.workspace.body_supports.pop(inserted_name, None)
+
+                moved_children: list[str] = []
+                if old_target_pos is not None and bool(arguments.get("move_supported_children", True)):
+                    descendants: list[str] = []
+                    frontier = [inserted_name]
+                    seen_desc = {inserted_name}
+                    while frontier:
+                        cur_p = frontier.pop(0)
+                        for ch, sup_p in self.workspace.body_supports.items():
+                            if sup_p == cur_p and ch not in seen_desc:
+                                seen_desc.add(ch)
+                                descendants.append(ch)
+                                frontier.append(ch)
+                    if descendants:
+                        delta = (
+                            pos[0] - old_target_pos[0],
+                            pos[1] - old_target_pos[1],
+                            pos[2] - old_target_pos[2],
+                        )
+                        self.workspace.xml, moved_children = _translate_bodies_in_xml(
+                            self.workspace.xml, descendants, delta
+                        )
+
                 self.workspace.modified = True
+                settle_single: dict[str, Any] | None = None
+                if bool(arguments.get("settle", False)):
+                    settled_xml, settle_single = settle_xml_poses(self.workspace.xml)
+                    if settle_single.get("ok"):
+                        self.workspace.xml = settled_xml
                 summary = inspect_xml_summary(self.workspace.xml)
-                return {
+                out_payload: dict[str, Any] = {
                     "ok": True,
-                    "inserted": body.attrib.get("name"),
+                    "inserted": inserted_name,
+                    "resolved_pos_m": [round(pos[0], 5), round(pos[1], 5), round(pos[2], 5)],
                     "detailed_mesh": detailed,
                     "fragment_cache_hit": hit,
                     "body_count": summary["body_count"],
                     "xml_sha256": summary["xml_sha256"],
-                }, []
+                }
+                if relation != "on":
+                    out_payload["relation"] = relation
+                if quat_override is not None:
+                    out_payload["resolved_quat_wxyz"] = [round(v, 5) for v in quat_override]
+                if nudged != [0.0, 0.0]:
+                    out_payload["collision_nudge_xy_m"] = nudged
+                if moved_children:
+                    out_payload["moved_supported_children"] = moved_children
+                if settle_single is not None:
+                    out_payload["settle_report"] = settle_single
+                return out_payload, []
+
+            if name == "configure_camera":
+                updated_xml, cam_info = set_xml_camera(
+                    self.workspace.xml,
+                    name=str(arguments.get("name", "cam_overview")),
+                    preset=arguments.get("preset"),
+                    azimuth_deg=arguments.get("azimuth_deg"),
+                    elevation_deg=arguments.get("elevation_deg"),
+                    distance_m=arguments.get("distance_m"),
+                    lookat=arguments.get("lookat"),
+                    fovy=arguments.get("fovy"),
+                )
+                self.workspace.xml = updated_xml
+                self.workspace.modified = True
+                return {"ok": True, **cam_info}, []
 
             if name == "write_xml":
                 xml = str(arguments["xml"])
                 self.workspace.xml = xml
                 self.workspace.modified = True
                 summary = inspect_xml_summary(xml)
+                keep_names = {b["name"] for b in summary.get("bodies", [])}
+                self.workspace.body_supports = {
+                    k: v for k, v in self.workspace.body_supports.items() if k in keep_names and v in keep_names
+                }
                 return {"ok": True, "summary": summary}, []
 
             if name == "edit_xml":
@@ -323,6 +1579,59 @@ class SceneToolbox:
                         for v in variants
                     ],
                 }, []
+
+            if name == "settle_scene":
+                settled_xml, rep = settle_xml_poses(
+                    self.workspace.xml,
+                    steps=int(arguments.get("steps", 550)),
+                    target_bodies=arguments.get("target_bodies"),
+                )
+                if rep.get("ok"):
+                    self.workspace.xml = settled_xml
+                    self.workspace.modified = True
+                return rep, []
+
+            if name == "inspect_image_crop":
+                if not self.workspace.reference_images:
+                    return {"ok": False, "error": "no reference images available in workspace"}, []
+                img_idx = int(arguments.get("image_index", 0))
+                if not (0 <= img_idx < len(self.workspace.reference_images)):
+                    raise ValueError(
+                        f"image_index {img_idx} out of range (0..{len(self.workspace.reference_images) - 1})"
+                    )
+                bbox_norm = arguments["bbox_norm"]
+                label = sanitize_mjcf_name(str(arguments.get("label") or f"crop_{self.workspace.crop_count + 1:02d}"))
+                crop_info = crop_and_annotate_image(
+                    self.workspace.reference_images[img_idx],
+                    bbox_norm,
+                    target_long_side=560,
+                    draw_uv_grid=bool(arguments.get("draw_uv_grid", True)),
+                )
+                self.workspace.crop_count += 1
+                saved_path: str | None = None
+                if self.workspace.render_root is not None:
+                    crop_dir = self.workspace.render_root / "crops"
+                    crop_dir.mkdir(parents=True, exist_ok=True)
+                    out_file = crop_dir / f"{self.workspace.crop_count:02d}_{label}.png"
+                    out_file.write_bytes(crop_info["png_bytes"])
+                    saved_path = str(out_file.resolve())
+                b64 = base64.b64encode(crop_info["png_bytes"]).decode("ascii")
+                img_block = {
+                    "camera": f"ref_crop_{label}",
+                    "kind": "reference_crop",
+                    "path": saved_path,
+                    "sha256": crop_info["sha256"],
+                    "png_base64": b64,
+                }
+                return {
+                    "ok": True,
+                    "label": label,
+                    "image_index": img_idx,
+                    "bbox_norm": crop_info["bbox_norm"],
+                    "crop_px": crop_info["crop_px"],
+                    "output_size": [crop_info["width"], crop_info["height"]],
+                    "uv_polarity": "U: -1(left)..+1(right); V: +1(top/far)..-1(bottom/near)",
+                }, [img_block]
 
             return {"ok": False, "error": f"unknown tool: {name!r}"}, []
         except Exception as exc:

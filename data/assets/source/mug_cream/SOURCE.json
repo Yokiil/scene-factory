@@ -30,5 +30,36 @@
   ],
   "status": "imported",
   "result": "passed",
-  "issues": []
+  "issues": [],
+  "geometry_sha256": "0dd2e901ac52f61d2478ae2c0f3897e6cb9618f9bfe2982f4e39610116b730da",
+  "glb_conversion": {
+    "bbox_m": [
+      0.085,
+      0.085,
+      0.105
+    ],
+    "up_axis": "Y",
+    "yaw_90": false,
+    "scale_mode": "fit_bbox",
+    "collision_method": "voxel",
+    "has_cavity": true,
+    "cavity": {
+      "center_xy": [
+        -0.01535,
+        0.0
+      ],
+      "well_size_xy": [
+        0.04368,
+        0.05648
+      ],
+      "well_radius_m": 0.02184,
+      "opening_radius_m": 0.03069,
+      "well_bottom_z": -0.03843,
+      "rim_z": 0.0525,
+      "depth_m": 0.09093
+    },
+    "visual_part_count": 1,
+    "collision_part_count": 19,
+    "visual_triangle_count": 784
+  }
 }

@@ -56,7 +56,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser(
         "eval-baseline",
-        help="Evaluate direct generation collision rate & geometric layout plausibility across 16 tasks (4 tiers).",
+        help="Evaluate direct generation collision rate & geometric layout plausibility across 19 tasks (5 tiers).",
     )
     ev.add_argument("--output", type=Path, required=True, help="Directory for summary.json, REPORT.md, and cases/.")
     ev.add_argument("--mode", choices=["naked", "full"], default="naked")
@@ -68,7 +68,14 @@ def _build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--cordis", type=Path, help="Cordis plugin config path (default: config/cordis.toml).")
     ev.add_argument(
         "--tier",
-        choices=["all", "tier1_tabletop", "tier2_nested_stack", "tier3_image_text", "tier4_stress_clutter"],
+        choices=[
+            "all",
+            "tier1_tabletop",
+            "tier2_nested_stack",
+            "tier3_image_text",
+            "tier4_stress_clutter",
+            "tier5_stacking_containment",
+        ],
         default="all",
     )
     ev.add_argument("--limit", type=int, help="Evaluate only the first N selected cases.")
@@ -97,6 +104,18 @@ def _build_parser() -> argparse.ArgumentParser:
     assets.add_argument("--category")
     assets.add_argument("--detailed-only", action="store_true")
     assets.add_argument("--limit", type=int, default=20)
+
+    iglb = sub.add_parser("import-glb", help="Convert an external .glb 3D model into geometry.json and register it.")
+    iglb.add_argument("glb", type=Path, help="Path to uncompressed binary .glb file.")
+    iglb.add_argument("--id", required=True, dest="asset_id", help="Unique asset_id to register.")
+    iglb.add_argument("--name", help="Human-readable asset name.")
+    iglb.add_argument("--category", default="object", help="Category tag (e.g. chair, mug, table).")
+    iglb.add_argument("--bbox", type=float, nargs=3, metavar=("X", "Y", "Z"), help="Optional target [x, y, z] dimensions in meters.")
+    iglb.add_argument("--mass", type=float, default=0.5, help="Mass in kg (default: 0.5).")
+    iglb.add_argument("--friction", type=float, default=0.65, help="Friction coefficient (default: 0.65).")
+    iglb.add_argument("--up-axis", choices=["auto", "Y", "Z"], default="auto")
+    iglb.add_argument("--collision-glb", type=Path, help="Optional convex-decomposed collision .glb file.")
+    iglb.add_argument("--copy-glb", action="store_true", help="Also copy the source .glb into data/assets/source/<id>/.")
 
     plugins = sub.add_parser("plugins", help="Inspect Cordis plugin admission/exit configuration.")
     plugins.add_argument("--cordis", type=Path, help="Cordis config path (default: config/cordis.toml).")
@@ -145,6 +164,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             limit=args.limit,
         )
         print(json.dumps({"total_catalog": len(catalog), "matches": results}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "import-glb":
+        catalog = AssetCatalog(args.assets) if args.assets else AssetCatalog()
+        bbox = (args.bbox[0], args.bbox[1], args.bbox[2]) if args.bbox else None
+        entry = catalog.import_glb(
+            args.glb,
+            asset_id=args.asset_id,
+            name=args.name,
+            category=args.category,
+            bbox_m=bbox,
+            mass_kg=args.mass,
+            friction=args.friction,
+            up_axis=args.up_axis,
+            collision_glb_path=args.collision_glb,
+            copy_source_glb=args.copy_glb,
+        )
+        print(json.dumps({"imported": entry.to_summary()}, ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "plugins":

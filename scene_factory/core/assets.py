@@ -16,7 +16,9 @@ import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
+
+from .glb import convert_glb_to_geometry
 
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -54,6 +56,10 @@ _QUERY_ALIASES: dict[str, tuple[str, ...]] = {
     "鞋": ("shoe",),
     "钥匙": ("key", "keys"),
     "凳": ("bench", "entry_bench"),
+    "苹果": ("apple",),
+    "牛油果": ("avocado",),
+    "勺": ("spoon", "wooden_spoon"),
+    "纸巾": ("tissue",),
 }
 
 
@@ -107,12 +113,13 @@ class AssetEntry:
     status: str = "validated"
     tags: tuple[str, ...] = ()
     support_surfaces: tuple[dict[str, Any], ...] = ()
+    cavity: dict[str, Any] | None = None
     has_mesh_geometry: bool = False
     geometry_sha256: str = ""
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def to_summary(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "asset_id": self.asset_id,
             "name": self.name,
             "category": self.category,
@@ -132,6 +139,9 @@ class AssetEntry:
             ],
             "tags": list(self.tags),
         }
+        if self.cavity is not None:
+            out["cavity"] = self.cavity
+        return out
 
 
 class AssetCatalog:
@@ -163,10 +173,23 @@ class AssetCatalog:
                 else raw.get("static_friction", 0.6)
             )
             surfaces = tuple(raw.get("support_surface") or raw.get("support_surfaces") or ())
-            geom_path = self.assets_dir / "source" / asset_id / "geometry.json"
+            src_folder = self.assets_dir / "source" / asset_id
+            geom_path = src_folder / "geometry.json"
+            glb_candidates = sorted(src_folder.glob("*.glb")) if src_folder.is_dir() else []
             geom_sha = ""
+            cavity_meta: dict[str, Any] | None = raw.get("cavity") if isinstance(raw.get("cavity"), dict) else None
             if geom_path.is_file():
-                geom_sha = hashlib.sha256(geom_path.read_bytes()).hexdigest()
+                gbytes = geom_path.read_bytes()
+                geom_sha = hashlib.sha256(gbytes).hexdigest()
+                if cavity_meta is None:
+                    try:
+                        gjson = json.loads(gbytes.decode("utf-8"))
+                        if isinstance(gjson.get("cavity"), dict):
+                            cavity_meta = gjson["cavity"]
+                    except Exception:
+                        pass
+            elif glb_candidates:
+                geom_sha = hashlib.sha256(glb_candidates[0].read_bytes()).hexdigest()
             self._entries[asset_id] = AssetEntry(
                 asset_id=asset_id,
                 name=str(raw.get("name", asset_id)),
@@ -180,7 +203,8 @@ class AssetCatalog:
                 status=str(raw.get("status", "validated")),
                 tags=tuple(str(t) for t in raw.get("tags", ())),
                 support_surfaces=surfaces,
-                has_mesh_geometry=geom_path.is_file(),
+                cavity=cavity_meta,
+                has_mesh_geometry=geom_path.is_file() or bool(glb_candidates),
                 geometry_sha256=geom_sha,
                 raw=raw,
             )
@@ -239,27 +263,150 @@ class AssetCatalog:
         return [entry.to_summary() for _, _, entry in scored[: max(1, min(limit, 50))]]
 
     def load_mesh_parts(self, asset_id: str) -> list[dict[str, Any]] | None:
-        """Load verified multi-part convex geometry for high-fidelity MJCF export."""
+        """Load verified multi-part geometry (`geometry.json` or on-the-fly `.glb` conversion)."""
         if asset_id in self._mesh_cache:
             return self._mesh_cache[asset_id]
         folder = self.assets_dir / "source" / asset_id
         geom_path = folder / "geometry.json"
-        if not geom_path.is_file():
+        if geom_path.is_file():
+            data = geom_path.read_bytes()
+            source_path = folder / "SOURCE.json"
+            if source_path.is_file():
+                manifest = json.loads(source_path.read_text(encoding="utf-8"))
+                expected = manifest.get("geometry_sha256")
+                if expected and hashlib.sha256(data).hexdigest() != expected:
+                    raise ValueError(f"geometry_sha256 mismatch for asset {asset_id!r}")
+            parts = json.loads(data).get("parts", [])
+            self._mesh_cache[asset_id] = parts or None
+            return self._mesh_cache[asset_id]
+
+        # On-the-fly fallback for raw `.glb` folders without a pre-baked `geometry.json`.
+        glbs = sorted(folder.glob("*.glb")) if folder.is_dir() else []
+        if not glbs:
             self._mesh_cache[asset_id] = None
             return None
-        data = geom_path.read_bytes()
-        source_path = folder / "SOURCE.json"
-        if source_path.is_file():
-            manifest = json.loads(source_path.read_text(encoding="utf-8"))
-            expected = manifest.get("geometry_sha256")
-            if expected and hashlib.sha256(data).hexdigest() != expected:
-                raise ValueError(f"geometry_sha256 mismatch for asset {asset_id!r}")
-        parts = json.loads(data).get("parts", [])
-        if not parts:
-            self._mesh_cache[asset_id] = None
-            return None
-        self._mesh_cache[asset_id] = parts
-        return parts
+        entry = self.get(asset_id)
+        col_glbs = sorted((folder / "collision").glob("*.glb")) if (folder / "collision").is_dir() else []
+        payload, _ = convert_glb_to_geometry(
+            glbs[0],
+            target_bbox_m=entry.bbox_m,
+            up_axis="auto",
+            fallback_color=entry.color,
+            collision_glb_path=col_glbs[0] if col_glbs else None,
+            support_surfaces=entry.support_surfaces,
+        )
+        parts = payload.get("parts", [])
+        self._mesh_cache[asset_id] = parts or None
+        return self._mesh_cache[asset_id]
+
+    def import_glb(
+        self,
+        glb_path: str | Path,
+        *,
+        asset_id: str,
+        name: str | None = None,
+        category: str = "object",
+        bbox_m: tuple[float, float, float] | None = None,
+        mass_kg: float = 0.5,
+        friction: float = 0.65,
+        color: tuple[float, float, float] = (0.72, 0.72, 0.72),
+        up_axis: str = "auto",
+        scale_mode: str = "auto",
+        collision_glb_path: str | Path | None = None,
+        support_surfaces: Sequence[dict[str, Any]] = (),
+        tags: Sequence[str] = ("imported_glb",),
+        copy_source_glb: bool = False,
+        max_visual_tris: int = 800,
+    ) -> AssetEntry:
+        """Convert an external `.glb` 3D model into `geometry.json` and register it in this catalog."""
+        src_glb = Path(glb_path).resolve()
+        if not src_glb.is_file():
+            raise FileNotFoundError(f"GLB file not found: {src_glb}")
+        clean_id = sanitize_mjcf_name(asset_id)
+        payload, meta = convert_glb_to_geometry(
+            src_glb,
+            target_bbox_m=bbox_m,
+            up_axis=up_axis,
+            scale_mode=scale_mode,
+            fallback_color=color,
+            collision_glb_path=collision_glb_path,
+            support_surfaces=support_surfaces,
+            max_visual_tris=max_visual_tris,
+        )
+        resolved_bbox = tuple(float(v) for v in meta["bbox_m"])
+        folder = self.assets_dir / "source" / clean_id
+        folder.mkdir(parents=True, exist_ok=True)
+        if copy_source_glb and src_glb != (folder / "visual.glb").resolve():
+            (folder / "visual.glb").write_bytes(src_glb.read_bytes())
+
+        geom_bytes = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        geom_sha = hashlib.sha256(geom_bytes).hexdigest()
+        tmp_geom = folder / "geometry.json.tmp"
+        tmp_geom.write_bytes(geom_bytes)
+        tmp_geom.replace(folder / "geometry.json")
+
+        source_manifest: dict[str, Any] = {}
+        source_file = folder / "SOURCE.json"
+        if source_file.is_file():
+            try:
+                source_manifest = json.loads(source_file.read_text(encoding="utf-8"))
+            except Exception:
+                source_manifest = {}
+        source_manifest.update(
+            {
+                "asset_id": clean_id,
+                "source_geometry": src_glb.name,
+                "sha256": hashlib.sha256(src_glb.read_bytes()).hexdigest(),
+                "geometry_sha256": geom_sha,
+                "bbox_m": list(resolved_bbox),
+                "glb_conversion": meta,
+            }
+        )
+        tmp_src = folder / "SOURCE.json.tmp"
+        tmp_src.write_text(json.dumps(source_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp_src.replace(source_file)
+
+        # Upsert into registry.jsonl atomically.
+        existing_lines: list[dict[str, Any]] = []
+        if self.registry_path.is_file():
+            for line in self.registry_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    existing_lines.append(json.loads(line))
+        record = {
+            "asset_id": clean_id,
+            "name": name or clean_id.replace("_", " ").title(),
+            "category": category,
+            "bbox_m": list(resolved_bbox),
+            "mass_kg": float(mass_kg),
+            "friction": float(friction),
+            "primitive": "mesh",
+            "color": [round(float(c), 4) for c in color],
+            "collision_enabled": True,
+            "status": "validated",
+            "tags": list(tags),
+            "support_surfaces": list(support_surfaces),
+        }
+        replaced = False
+        for i, row in enumerate(existing_lines):
+            if row.get("asset_id") == clean_id:
+                merged = {**row, **record}
+                existing_lines[i] = merged
+                record = merged
+                replaced = True
+                break
+        if not replaced:
+            existing_lines.append(record)
+        tmp_reg = self.registry_path.with_suffix(".jsonl.tmp")
+        tmp_reg.write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in existing_lines) + "\n",
+            encoding="utf-8",
+        )
+        tmp_reg.replace(self.registry_path)
+
+        self._mesh_cache.pop(clean_id, None)
+        self._entries.clear()
+        self._load()
+        return self.get(clean_id)
 
     def build_mjcf_fragment(
         self,
@@ -323,6 +470,9 @@ class AssetCatalog:
                     },
                 )
             for idx, part in enumerate(parts):
+                role = str(part.get("role", "both")).lower()
+                is_visual_only = role == "visual"
+                is_collision_only = role == "collision"
                 mesh_name = f"mesh__{body_name}_{idx}"
                 verts = [[float(c) * scale for c in v] for v in part["vertices"]]
                 tris = [
@@ -340,21 +490,22 @@ class AssetCatalog:
                         },
                     )
                 )
-                part_rgba = rgba if rgba is not None else (*part.get("color", entry.color), 1.0)
-                ET.SubElement(
-                    body,
-                    "geom",
-                    {
-                        "name": f"geom__{body_name}_{idx}",
-                        "type": "mesh",
-                        "mesh": mesh_name,
-                        "mass": "0",
-                        "rgba": _fmt_nums(part_rgba),
-                        "friction": _fmt_nums((eff_friction, 0.008, 0.001)),
-                        "contype": "1" if entry.collision_enabled else "0",
-                        "conaffinity": "1" if entry.collision_enabled else "0",
-                    },
-                )
+                rgb = rgba[:3] if rgba is not None else tuple(part.get("color", entry.color))[:3]
+                alpha = 0.0 if is_collision_only else (rgba[3] if rgba is not None else 1.0)
+                can_collide = entry.collision_enabled and not is_visual_only
+                g_attrib: dict[str, str] = {
+                    "name": f"geom__{body_name}_{idx}",
+                    "type": "mesh",
+                    "mesh": mesh_name,
+                    "mass": "0",
+                    "rgba": _fmt_nums((*rgb, alpha)),
+                    "friction": _fmt_nums((eff_friction, 0.008, 0.001)),
+                    "contype": "1" if can_collide else "0",
+                    "conaffinity": "1" if can_collide else "0",
+                }
+                if is_collision_only:
+                    g_attrib["group"] = "3"
+                ET.SubElement(body, "geom", g_attrib)
             return asset_elems, body, True
 
         geom_type, size = _primitive_shape(entry.primitive, bbox)

@@ -21,8 +21,14 @@ MuJoCo MJCF authoring guidelines (advisory):
 - Strict MJCF schema rules: `<light>` and `<camera>` MUST be placed inside `<worldbody>` (never directly under `<mujoco>`); `texrepeat` belongs on `<material>` (never on `<texture>`); avoid non-standard attributes on `<visual>` / `<global>` / `<map>`."""
 
 _FULL_TOOL_GUIDANCE = (
-    "- Prefer `search_assets` + `insert_asset` when a high-fidelity multi-part library asset matches the request; "
-    "use `write_xml` or `edit_xml` freely for custom geometry, lighting, walls, and spatial composition.\n"
+    "- Prefer `search_assets` + `insert_asset` when a high-fidelity 3D mesh library asset matches the request "
+    "(42 real `.glb`-backed 3D mesh assets available, including concave plates, bowls, pans, and mugs with baked `cavity` inner-well geometry!); "
+    "use `items: [...]` batch insertion with `support='<supporter_body_or_floor>'` + `surface_uv=[u, v]`, and set "
+    "`relation='pack_inside'` for food/items inside plates or bowls, `relation='stack_on'` for vertical stacking, or "
+    "`relation='lean_on'` for angled utensils/items leaning on a rim or edge.\n"
+    "- After placing stacked, leaning, or container-packed objects, call `settle_scene` (or pass `settle=True` to `insert_asset`) "
+    "to run quasi-static Drop-and-Settle and bake exact 6-DoF resting equilibrium (`pos` + `quat`) into the XML.\n"
+    "- Use `configure_camera` if you need to align the scene camera angle/framing with a reference viewpoint.\n"
     "- Always call `verify_xml` after authoring or editing XML, inspect both the physical settling report AND the "
     "rendered views against the user request/reference image, and self-correct any collisions, falls, or layout discrepancies."
 )
@@ -51,7 +57,14 @@ def plugin(scope: PluginScope, config: dict[str, Any]) -> None:
                 "image have smaller/more-negative Y while background objects higher in the image have larger +Y."
             )
             if not is_naked:
-                depth_note += " Compare `verify_xml` rendered views directly against the input image(s)."
+                depth_note += (
+                    " Tip: `insert_asset(..., support='<table_or_container>', surface_uv=[u, v])` maps `u` from -1 (left) "
+                    "to +1 (right) and `v` from -1 (foreground / lower in 2D image) to +1 (background / higher in 2D image). "
+                    "When small foods, pastries, or utensils sit inside a plate, bowl, or board, call "
+                    "`inspect_image_crop(bbox_norm=[x_min, y_min, x_max, y_max])` on that container to inspect a zoomed "
+                    "close-up with a `[-1, +1]` UV ruler overlay, then insert inner items with `relation='pack_inside'` "
+                    "(or `'lean_on'` / `'stack_on'`) and `settle=True` so exact 6-DoF contact poses are baked before `verify_xml`."
+                )
             parts.append(depth_note)
         if extra:
             parts.append(extra)

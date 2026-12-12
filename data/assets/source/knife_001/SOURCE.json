@@ -34,5 +34,19 @@
   "result": "passed",
   "issues": [],
   "sha256": "ef7df0085a07c6203ac9c4e39c3f323fe0b12053751861f6587ca2c4520d735e",
-  "idempotent": true
+  "idempotent": true,
+  "geometry_sha256": "ae9a95a1c01d43c33fc814f6311e6d00daa00737ec30c92da179a5b89bb967b7",
+  "glb_conversion": {
+    "bbox_m": [
+      0.21483,
+      0.02261,
+      0.02046
+    ],
+    "up_axis": "Z",
+    "yaw_90": false,
+    "scale_mode": "fit_bbox",
+    "visual_part_count": 1,
+    "collision_part_count": 4,
+    "visual_triangle_count": 750
+  }
 }

@@ -125,18 +125,25 @@ def _floor_z(xml: str) -> float:
 def _find_anchor_center(
     bodies: dict[str, BodyGeometry], keywords: Sequence[str]
 ) -> tuple[float, float, float] | None:
-    for bname, b in bodies.items():
-        if bname == "_world_static" or not b.geoms:
-            continue
-        low = bname.lower()
-        if any(k.lower() in low for k in keywords):
-            return b.world_center
+    cand_bodies = [(bname, bname.lower(), b) for bname, b in bodies.items() if bname != "_world_static" and b.geoms]
+    for kw in keywords:
+        kl = kw.lower()
+        for _, low, b in cand_bodies:
+            tokens = [t for t in low.replace("-", "_").split("_") if t]
+            if kl == low or kl in tokens:
+                return b.world_center
+    for kw in keywords:
+        kl = kw.lower()
+        for _, low, b in cand_bodies:
+            if kl in low:
+                return b.world_center
     ws = bodies.get("_world_static")
     if ws is not None:
-        for g in ws.geoms:
-            low = g.name.lower()
-            if any(k.lower() in low for k in keywords):
-                return g.center
+        for kw in keywords:
+            kl = kw.lower()
+            for g in ws.geoms:
+                if kl in g.name.lower():
+                    return g.center
     return None
 
 
@@ -294,7 +301,7 @@ def evaluate_scene_plausibility(
                 continue
             for og in other.geoms:
                 inside_xy, top_z = geom_contains_xy(og, cx, cy, pad_m=0.015)
-                if inside_xy and top_z <= bottom_z + 0.05:
+                if inside_xy and (top_z <= bottom_z + 0.05 or og.aabb()[0][2] <= bottom_z + 0.05):
                     has_underneath = True
                     break
             if has_underneath:
@@ -601,6 +608,67 @@ DEFAULT_EVAL_CASES: tuple[EvalCase, ...] = (
             ("snack_box", ("box", "container", "bin", "storage")),
         ),
     ),
+    # Tier 5: Fine-grained concave container food packing, off-center vessel cavities & 3D leaning utensils
+    EvalCase(
+        case_id="t5_img_plate_food_medley",
+        tier="tier5_stacking_containment",
+        prompt=(
+            "请参考图片还原这张木质矮茶几上的凹陷餐盘食物拼盘场景：茶几偏左侧放着一个圆形白瓷餐盘，"
+            "餐盘中央凹槽内部紧凑盛放着 3 件食物（左前方的红苹果、右前方的牛油果、后方中间的草莓方蛋糕，不能压在盘沿倾斜翻倒或互相穿模），"
+            "茶几右侧台面上单独放着一个蓝色马克杯（共 5 个自由刚体）。请结合局部放大观察餐盘内食物排布，完成物理沉降稳态复现。"
+        ),
+        min_bodies=6,
+        min_dynamic_bodies=5,
+        reference_builder="plate_food_medley",
+        semantic_anchors=(
+            ("dinner_plate", ("plate", "dish")),
+            ("apple", ("apple",)),
+            ("avocado", ("avocado",)),
+            ("strawberry_cake", ("strawberry", "cake", "square", "dessert")),
+            ("blue_mug", ("mug", "cup")),
+        ),
+    ),
+    EvalCase(
+        case_id="t5_img_bowl_fruit_leaning_spoon",
+        tier="tier5_stacking_containment",
+        prompt=(
+            "请参考图片还原茶几上的深碗斜靠木勺与砧板甜点场景：木质矮茶几左侧放着一块木质砧板，"
+            "砧板上方左右摆放着一个奶油纸杯蛋糕和一个粉色迷你小蛋糕；茶几右后侧放着一颗红苹果，右前侧放着一只深陶瓷碗，"
+            "碗内斜靠着一把木勺（勺头沉在碗底内部、木柄斜搭在右侧碗沿上，共 6 个自由刚体），要求所有叠放与斜靠物体均达到自然重力接触稳态且零穿模。"
+        ),
+        min_bodies=7,
+        min_dynamic_bodies=6,
+        reference_builder="bowl_fruit_leaning_spoon",
+        semantic_anchors=(
+            ("cutting_board", ("board", "plank")),
+            ("cupcake", ("cupcake", "muffin")),
+            ("pink_cake", ("pink", "mini")),
+            ("apple", ("apple",)),
+            ("soup_bowl", ("bowl",)),
+            ("wooden_spoon", ("spoon", "ladle", "utensil")),
+        ),
+    ),
+    EvalCase(
+        case_id="t5_img_dual_plate_pan_breakfast",
+        tier="tier5_stacking_containment",
+        prompt=(
+            "请参考图片还原茶几早餐双器皿盛放场景：木质矮茶几左前方放着一口带长柄的平底煎锅，煎锅圆形锅底凹槽内部盛放着一颗绿色牛油果（注意放入锅体圆形凹槽内而非左侧长柄上）；"
+            "茶几右前方放着一个圆餐盘，盘心凹槽内部并排盛放着一个奶油纸杯蛋糕和一块草莓方蛋糕；茶几后方摆放着电水壶与米色马克杯（共 7 个自由刚体）。"
+            "请准确还原两个凹陷器皿内食物的方位与接触稳态，确保零穿模、零悬空。"
+        ),
+        min_bodies=8,
+        min_dynamic_bodies=7,
+        reference_builder="dual_plate_pan_breakfast",
+        semantic_anchors=(
+            ("frying_pan", ("pan", "skillet")),
+            ("avocado", ("avocado",)),
+            ("dessert_plate", ("plate", "dish")),
+            ("cupcake", ("cupcake", "muffin")),
+            ("strawberry_cake", ("strawberry", "square")),
+            ("kettle", ("kettle", "teapot")),
+            ("cream_mug", ("mug", "cup")),
+        ),
+    ),
 )
 
 
@@ -710,6 +778,99 @@ def _build_reference_xml(kind: str, catalog: AssetCatalog, cache: FragmentCache)
             ai, bi, di, _ = cache.get_or_build(aid, name=name, pos=(x, y, base_z + ih / 2.0), dynamic=True)
             xml = merge_fragment(xml, ai, bi, enable_multiccd=di)
         return xml
+
+    if kind == "plate_food_medley":
+        from .tools import SceneToolbox, SceneWorkspace
+
+        tb = SceneToolbox(catalog=catalog, workspace=SceneWorkspace(xml=create_base_xml("ref_plate_food_medley")))
+        tb.execute(
+            "configure_camera",
+            {"name": "cam_overview", "lookat": [0.0, 0.0, 0.46], "distance_m": 1.32, "azimuth_deg": -72.0, "elevation_deg": 38.0},
+        )
+        tb.execute(
+            "insert_asset",
+            {
+                "settle": True,
+                "items": [
+                    {"asset_id": "coffee_table_oak", "name": "coffee_table", "support": "floor", "dynamic": False},
+                    {"asset_id": "plate_001", "name": "dinner_plate", "support": "coffee_table", "surface_uv": [-0.28, -0.05]},
+                    {"asset_id": "apple_basic", "name": "apple", "support": "dinner_plate", "relation": "pack_inside", "surface_uv": [-0.55, -0.30]},
+                    {"asset_id": "avocado_basic", "name": "avocado", "support": "dinner_plate", "relation": "pack_inside", "surface_uv": [0.55, -0.30]},
+                    {
+                        "asset_id": "dessert_strawberry_square_01",
+                        "name": "strawberry_cake",
+                        "support": "dinner_plate",
+                        "relation": "pack_inside",
+                        "surface_uv": [0.0, 0.55],
+                    },
+                    {"asset_id": "mug_blue", "name": "blue_mug", "support": "coffee_table", "surface_uv": [0.52, 0.14]},
+                ],
+            },
+        )
+        return tb.workspace.xml
+
+    if kind == "bowl_fruit_leaning_spoon":
+        from .tools import SceneToolbox, SceneWorkspace
+
+        tb = SceneToolbox(catalog=catalog, workspace=SceneWorkspace(xml=create_base_xml("ref_bowl_spoon")))
+        tb.execute(
+            "configure_camera",
+            {"name": "cam_overview", "lookat": [0.0, 0.0, 0.46], "distance_m": 1.35, "azimuth_deg": -72.0, "elevation_deg": 36.0},
+        )
+        tb.execute(
+            "insert_asset",
+            {
+                "settle": True,
+                "items": [
+                    {"asset_id": "coffee_table_oak", "name": "coffee_table", "support": "floor", "dynamic": False},
+                    {"asset_id": "cutting_board_wood", "name": "cutting_board", "support": "coffee_table", "surface_uv": [-0.42, -0.05]},
+                    {"asset_id": "dessert_cream_cupcake_01", "name": "cupcake", "support": "cutting_board", "surface_uv": [-0.48, -0.12]},
+                    {"asset_id": "dessert_pink_mini_cake_01", "name": "pink_cake", "support": "cutting_board", "surface_uv": [0.48, 0.15]},
+                    {"asset_id": "apple_basic", "name": "apple", "support": "coffee_table", "surface_uv": [0.22, 0.46]},
+                    {"asset_id": "kd_bowl_01", "name": "soup_bowl", "support": "coffee_table", "surface_uv": [0.36, -0.22]},
+                    {"asset_id": "wooden_spoon_basic", "name": "wooden_spoon", "support": "soup_bowl", "relation": "lean_on", "surface_uv": [0.90, 0.15]},
+                ],
+            },
+        )
+        return tb.workspace.xml
+
+    if kind == "dual_plate_pan_breakfast":
+        from .tools import SceneToolbox, SceneWorkspace
+
+        tb = SceneToolbox(catalog=catalog, workspace=SceneWorkspace(xml=create_base_xml("ref_dual_breakfast")))
+        tb.execute(
+            "configure_camera",
+            {"name": "cam_overview", "lookat": [0.0, 0.0, 0.46], "distance_m": 1.42, "azimuth_deg": -72.0, "elevation_deg": 38.0},
+        )
+        tb.execute(
+            "insert_asset",
+            {
+                "settle": True,
+                "items": [
+                    {"asset_id": "coffee_table_oak", "name": "coffee_table", "support": "floor", "dynamic": False},
+                    {"asset_id": "frying_pan_basic", "name": "frying_pan", "support": "coffee_table", "surface_uv": [-0.36, -0.18]},
+                    {"asset_id": "avocado_basic", "name": "avocado", "support": "frying_pan", "relation": "inside", "surface_uv": [0.0, 0.0]},
+                    {"asset_id": "plate_001", "name": "dessert_plate", "support": "coffee_table", "surface_uv": [0.40, -0.16]},
+                    {
+                        "asset_id": "dessert_cream_cupcake_01",
+                        "name": "cupcake",
+                        "support": "dessert_plate",
+                        "relation": "pack_inside",
+                        "surface_uv": [-0.55, -0.10],
+                    },
+                    {
+                        "asset_id": "dessert_strawberry_square_01",
+                        "name": "strawberry_cake",
+                        "support": "dessert_plate",
+                        "relation": "pack_inside",
+                        "surface_uv": [0.55, 0.15],
+                    },
+                    {"asset_id": "electric_kettle_basic", "name": "kettle", "support": "coffee_table", "surface_uv": [-0.02, 0.46]},
+                    {"asset_id": "mug_cream", "name": "cream_mug", "support": "coffee_table", "surface_uv": [0.52, 0.44]},
+                ],
+            },
+        )
+        return tb.workspace.xml
 
     raise ValueError(f"unknown reference_builder: {kind!r}")
 

@@ -39,6 +39,7 @@ def _sspace_ordering_summary(analysis: Any) -> dict[str, list[str]]:
     return {
         "left_to_right": left_to_right,
         "front_to_back": front_to_back,
+        "polarity_note": "front_to_back[0] = foreground/nearest camera (lower in 2D image); front_to_back[-1] = background/farthest (higher in 2D image).",
     }
 
 

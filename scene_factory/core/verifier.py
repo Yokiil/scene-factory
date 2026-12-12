@@ -168,7 +168,10 @@ class VerificationReport:
 
 
 def _inject_render_cameras(xml: str, width: int, height: int) -> tuple[str, list[str]]:
-    """Return a temporary render copy guaranteed to have offscreen buffer and cameras."""
+    """Return a temporary render copy guaranteed to have offscreen buffer and framed cameras."""
+    from ..spatial.geometry import analyze_xml_spatial
+    from .mjcf import compute_camera_pose
+
     root = ET.fromstring(xml)
     visual = root.find("visual")
     if visual is None:
@@ -182,17 +185,61 @@ def _inject_render_cameras(xml: str, width: int, height: int) -> tuple[str, list
     world = root.find("worldbody")
     if world is None:
         world = ET.SubElement(root, "worldbody")
+
+    # Auto-frame scene object bounds so tabletop / compact layouts also get a crisp high-angle view.
+    lookat = (0.0, 0.0, 0.45)
+    dist = 2.0
+    has_objects = False
+    try:
+        sp = analyze_xml_spatial(xml)
+        pts_lo = [
+            b.aabb_min
+            for bname, b in sp.bodies.items()
+            if b.geoms and not (bname == "_world_static" and len(sp.bodies) > 1)
+        ]
+        pts_hi = [
+            b.aabb_max
+            for bname, b in sp.bodies.items()
+            if b.geoms and not (bname == "_world_static" and len(sp.bodies) > 1)
+        ]
+        if pts_lo:
+            has_objects = True
+            lo = (min(p[0] for p in pts_lo), min(p[1] for p in pts_lo), min(p[2] for p in pts_lo))
+            hi = (max(p[0] for p in pts_hi), max(p[1] for p in pts_hi), max(p[2] for p in pts_hi))
+            lookat = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0)
+            radius = 0.5 * math.sqrt((hi[0] - lo[0]) ** 2 + (hi[1] - lo[1]) ** 2 + (hi[2] - lo[2]) ** 2)
+            dist = max(0.85, min(5.0, radius * 2.15))
+    except Exception:
+        pass
+
     existing = [c.attrib.get("name", "") for c in world.findall("camera") if c.attrib.get("name")]
     if existing:
-        return ET.tostring(root, encoding="unicode"), existing[:3]
+        chosen = list(existing[:3])
+        if has_objects and len(chosen) < 3 and "_verify_top_front" not in chosen:
+            tpos, txy = compute_camera_pose(
+                lookat=lookat, distance_m=dist, azimuth_deg=-90.0, elevation_deg=62.0
+            )
+            ET.SubElement(
+                world,
+                "camera",
+                {
+                    "name": "_verify_top_front",
+                    "pos": " ".join(f"{v:.5f}" for v in tpos),
+                    "xyaxes": " ".join(f"{v:.5f}" for v in txy),
+                },
+            )
+            chosen.append("_verify_top_front")
+        return ET.tostring(root, encoding="unicode"), chosen
 
+    opos, oxy = compute_camera_pose(lookat=lookat, distance_m=dist * 1.15, azimuth_deg=-45.0, elevation_deg=30.0)
+    fpos, fxy = compute_camera_pose(lookat=lookat, distance_m=dist * 1.10, azimuth_deg=-90.0, elevation_deg=58.0)
     ET.SubElement(
         world,
         "camera",
         {
             "name": "_verify_overview",
-            "pos": "2.4 -2.4 2.0",
-            "xyaxes": "0.707 0.707 0 -0.408 0.408 0.816",
+            "pos": " ".join(f"{v:.5f}" for v in opos),
+            "xyaxes": " ".join(f"{v:.5f}" for v in oxy),
         },
     )
     ET.SubElement(
@@ -200,8 +247,8 @@ def _inject_render_cameras(xml: str, width: int, height: int) -> tuple[str, list
         "camera",
         {
             "name": "_verify_front",
-            "pos": "0 -2.6 1.4",
-            "xyaxes": "1 0 0 0 0.36 0.933",
+            "pos": " ".join(f"{v:.5f}" for v in fpos),
+            "xyaxes": " ".join(f"{v:.5f}" for v in fxy),
         },
     )
     return ET.tostring(root, encoding="unicode"), ["_verify_overview", "_verify_front"]
@@ -388,3 +435,150 @@ def verify_mujoco_xml(
         settled_stable=stable,
         score=round(score, 4),
     )
+
+
+def settle_xml_poses(
+    xml: str,
+    *,
+    steps: int = 550,
+    target_bodies: list[str] | tuple[str, ...] | None = None,
+    max_drop_m: float = 0.22,
+) -> tuple[str, dict[str, Any]]:
+    """Quasi-static 3-stage MuJoCo Drop-and-Settle that bakes equilibrium 6-DoF poses into XML.
+
+    Stage 1 applies moderate shock damping + velocity caps to prevent elastic pop-out from concave
+    plates/bowls; Stage 2 lightly damps rocking/rolling; Stage 3 runs pure undamped (`damp=1.0`)
+    MuJoCo steps to reach true static gravity-contact equilibrium before writing `(pos, quat)`.
+    """
+    from .mjcf import format_xml
+
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        return xml, {"ok": False, "error": f"XML parse error: {exc}"}
+
+    if not is_mujoco_available():
+        return xml, {
+            "ok": False,
+            "skipped": True,
+            "reason": f"MuJoCo runtime unavailable: {_MUJOCO_IMPORT_ERROR}",
+        }
+
+    mujoco = importlib.import_module("mujoco")
+    np = importlib.import_module("numpy")
+
+    try:
+        model = mujoco.MjModel.from_xml_string(xml)
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+    except Exception as exc:
+        return xml, {"ok": False, "error": f"MuJoCo compile error: {exc}"}
+
+    world = root.find("worldbody")
+    if world is None:
+        return xml, {"ok": False, "error": "MuJoCo XML has no <worldbody>"}
+
+    top_body_elems: dict[str, ET.Element] = {
+        b.attrib["name"]: b for b in world.findall("body") if b.attrib.get("name")
+    }
+    target_set = {str(n) for n in target_bodies} if target_bodies else None
+
+    free_info: list[tuple[int, str, int, int]] = []
+    for body_id in range(1, int(model.nbody)):
+        if int(model.body_jntnum[body_id]) <= 0:
+            continue
+        jnt_adr = int(model.body_jntadr[body_id])
+        if int(model.jnt_type[jnt_adr]) == int(mujoco.mjtJoint.mjJNT_FREE):
+            bname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, body_id) or f"body_{body_id}"
+            if bname in top_body_elems:
+                q_adr = int(model.jnt_qposadr[jnt_adr])
+                d_adr = int(model.jnt_dofadr[jnt_adr])
+                free_info.append((body_id, bname, q_adr, d_adr))
+
+    if not free_info:
+        return xml, {"ok": True, "settled_count": 0, "steps_run": 0, "max_displacement_m": 0.0}
+
+    qpos_init = {bname: data.qpos[q_adr : q_adr + 7].copy() for _, bname, q_adr, _ in free_info}
+    total_steps = max(40, int(steps))
+    stage1_cutoff = int(total_steps * 0.25)
+    stage2_cutoff = int(total_steps * 0.55)
+    steps_run = 0
+
+    for step_i in range(total_steps):
+        mujoco.mj_step(model, data)
+        steps_run = step_i + 1
+        if step_i < stage1_cutoff:
+            damp = 0.96
+        elif step_i < stage2_cutoff:
+            damp = 0.99
+        else:
+            damp = 1.0
+        max_lin = 0.0
+        max_ang = 0.0
+        for _, bname, q_adr, d_adr in free_info:
+            if target_set is not None and bname not in target_set:
+                data.qpos[q_adr : q_adr + 7] = qpos_init[bname]
+                data.qvel[d_adr : d_adr + 6] = 0.0
+                continue
+            v_slice = data.qvel[d_adr : d_adr + 6]
+            if damp < 1.0:
+                v_slice *= damp
+                lin_sp = float(np.linalg.norm(v_slice[:3]))
+                if lin_sp > 0.65:
+                    v_slice[:3] *= 0.65 / lin_sp
+                ang_sp = float(np.linalg.norm(v_slice[3:6]))
+                if ang_sp > 3.0:
+                    v_slice[3:6] *= 3.0 / ang_sp
+            max_lin = max(max_lin, float(np.linalg.norm(v_slice[:3])))
+            max_ang = max(max_ang, float(np.linalg.norm(v_slice[3:6])))
+        if step_i >= stage2_cutoff + 40 and max_lin < 0.002 and max_ang < 0.015:
+            break
+
+    mujoco.mj_forward(model, data)
+    if not bool(np.isfinite(data.qpos).all() and np.isfinite(data.qvel).all()):
+        return xml, {"ok": False, "error": "Non-finite state during Drop-and-Settle"}
+
+    baked_bodies: list[dict[str, Any]] = []
+    rolled_back: list[str] = []
+    max_disp = 0.0
+
+    for _, bname, q_adr, _ in free_info:
+        if target_set is not None and bname not in target_set:
+            continue
+        q0 = qpos_init[bname]
+        q1 = data.qpos[q_adr : q_adr + 7].copy()
+        dz = float(q1[2] - q0[2])
+        if dz < -abs(float(max_drop_m)) or float(q1[2]) < -0.04:
+            rolled_back.append(bname)
+            continue
+        qn = float(np.linalg.norm(q1[3:7]))
+        if qn <= 1e-9:
+            continue
+        q1[3:7] /= qn
+        disp = float(np.linalg.norm(q1[:3] - q0[:3]))
+        max_disp = max(max_disp, disp)
+
+        elem = top_body_elems[bname]
+        elem.set("pos", f"{float(q1[0]):.7g} {float(q1[1]):.7g} {float(q1[2]):.7g}")
+        elem.set("quat", f"{float(q1[3]):.7g} {float(q1[4]):.7g} {float(q1[5]):.7g} {float(q1[6]):.7g}")
+        for rot_attr in ("euler", "axisangle", "xyaxes", "zaxis"):
+            elem.attrib.pop(rot_attr, None)
+        baked_bodies.append(
+            {
+                "body": bname,
+                "pos_m": [round(float(q1[0]), 5), round(float(q1[1]), 5), round(float(q1[2]), 5)],
+                "quat_wxyz": [round(float(q1[3]), 5), round(float(q1[4]), 5), round(float(q1[5]), 5), round(float(q1[6]), 5)],
+                "shift_m": round(disp, 5),
+            }
+        )
+
+    baked_xml = format_xml(root)
+    return baked_xml, {
+        "ok": True,
+        "settled_count": len(baked_bodies),
+        "steps_run": steps_run,
+        "max_displacement_m": round(max_disp, 5),
+        "final_max_penetration_m": round(_max_penetration(data), 5),
+        "rolled_back_falls": rolled_back,
+        "bodies": baked_bodies,
+    }

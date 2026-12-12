@@ -32,5 +32,36 @@
   "retrieved_at": "2026-09-12",
   "status": "imported",
   "result": "passed",
-  "issues": []
+  "issues": [],
+  "geometry_sha256": "1e602be7fa9f42b921b7ef2f8c7e72ffda34cdf533f63de44b942091198f9a73",
+  "glb_conversion": {
+    "bbox_m": [
+      0.32,
+      0.24,
+      0.075
+    ],
+    "up_axis": "Y",
+    "yaw_90": true,
+    "scale_mode": "uniform_contain",
+    "collision_method": "radial_concave_vessel",
+    "has_cavity": true,
+    "cavity": {
+      "center_xy": [
+        0.08889,
+        -0.0
+      ],
+      "well_size_xy": [
+        0.10222,
+        0.10398
+      ],
+      "well_radius_m": 0.05111,
+      "opening_radius_m": 0.06428,
+      "well_bottom_z": -0.03431,
+      "rim_z": -0.00095,
+      "depth_m": 0.03336
+    },
+    "visual_part_count": 1,
+    "collision_part_count": 19,
+    "visual_triangle_count": 800
+  }
 }

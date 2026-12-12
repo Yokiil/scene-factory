@@ -129,8 +129,12 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
 
         gpos_w = _add(wpos, _mat_vec(wrot, gpos_l))
         grot_w = _mat_mul(wrot, grot_l)
+        if eff.get("group") in {"3", "4", "5"}:
+            return None
         rgba_raw = eff.get("rgba", "")
         rgba_vals = [float(v) for v in rgba_raw.split()] if rgba_raw else []
+        if len(rgba_vals) >= 4 and rgba_vals[3] <= 0.001:
+            return None
         if len(rgba_vals) < 4:
             mat_ref = eff.get("material", "")
             rgba_vals = list(materials_rgba.get(mat_ref, [0.62, 0.66, 0.72, 1.0]))
@@ -202,7 +206,14 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
             _walk(child, bname, wpos, wrot, body_class, depth + 1, counter)
 
     _walk(world, None, (0.0, 0.0, 0.0), _EYE, "main", 0, [0])
-    return {"bodies": bodies_out, "meshes": meshes}
+    referenced_meshes = {
+        g["mesh"]
+        for b in bodies_out
+        for g in b.get("geoms", [])
+        if g.get("mesh")
+    }
+    visible_meshes = {k: v for k, v in meshes.items() if k in referenced_meshes}
+    return {"bodies": bodies_out, "meshes": visible_meshes}
 
 
 class _DemoSelfCorrectingVLM:
@@ -765,6 +776,28 @@ def create_studio_server(
                 if parsed.path == "/api/cordis/toggle":
                     plugins = app.toggle_cordis_plugin(str(body["name"]), bool(body["enabled"]))
                     return self._send_json({"ok": True, "cordis_plugins": plugins})
+                if parsed.path == "/api/assets/import-glb":
+                    b64_raw = str(body["glb_base64"])
+                    if "," in b64_raw:
+                        _, b64_raw = b64_raw.split(",", 1)
+                    glb_bytes = base64.b64decode(b64_raw)
+                    tmp_glb = app.work_dir / f"import_{uuid4().hex[:8]}.glb"
+                    tmp_glb.write_bytes(glb_bytes)
+                    try:
+                        bbox_raw = body.get("bbox_m")
+                        bbox = tuple(float(v) for v in bbox_raw) if bbox_raw else None
+                        entry = app.catalog.import_glb(
+                            tmp_glb,
+                            asset_id=str(body["asset_id"]),
+                            name=body.get("name"),
+                            category=str(body.get("category", "object")),
+                            bbox_m=bbox,  # type: ignore[arg-type]
+                            mass_kg=float(body.get("mass_kg", 0.5)),
+                            up_axis=str(body.get("up_axis", "auto")),
+                        )
+                    finally:
+                        tmp_glb.unlink(missing_ok=True)
+                    return self._send_json({"ok": True, "asset": entry.to_summary()})
                 self.send_error(HTTPStatus.NOT_FOUND)
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status=400)

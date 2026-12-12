@@ -30,5 +30,19 @@
   ],
   "status": "imported",
   "result": "passed",
-  "issues": []
+  "issues": [],
+  "geometry_sha256": "282ad4241592ad9b5911db70f4714f27b3507650f86888a1e0e84f3a80e6d602",
+  "glb_conversion": {
+    "bbox_m": [
+      0.34,
+      0.18,
+      0.45
+    ],
+    "up_axis": "Y",
+    "yaw_90": false,
+    "scale_mode": "fit_bbox",
+    "visual_part_count": 3,
+    "collision_part_count": 12,
+    "visual_triangle_count": 688
+  }
 }

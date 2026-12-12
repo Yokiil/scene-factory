@@ -34,5 +34,36 @@
   "result": "passed",
   "issues": [],
   "sha256": "0de7960c542811ab9a03dc9dee65b7cfc5359a0b38496e38266bd85db9907d68",
-  "idempotent": true
+  "idempotent": true,
+  "geometry_sha256": "49f97e3f82fb88f7187df07ecda2a21843f08cf593cadbb849bfe1d92495165c",
+  "glb_conversion": {
+    "bbox_m": [
+      0.25999,
+      0.26067,
+      0.02678
+    ],
+    "up_axis": "Z",
+    "yaw_90": false,
+    "scale_mode": "fit_bbox",
+    "collision_method": "decomp_glb",
+    "has_cavity": true,
+    "cavity": {
+      "center_xy": [
+        0.0,
+        -0.00362
+      ],
+      "well_size_xy": [
+        0.16972,
+        0.1774
+      ],
+      "well_radius_m": 0.08486,
+      "opening_radius_m": 0.12639,
+      "well_bottom_z": -0.01164,
+      "rim_z": 0.01214,
+      "depth_m": 0.02378
+    },
+    "visual_part_count": 1,
+    "collision_part_count": 45,
+    "visual_triangle_count": 797
+  }
 }

@@ -32,6 +32,9 @@ optional reference image(s).
 
 You have full agency over how to construct the scene:
 - Use `search_assets` and `insert_asset` whenever local multi-part assets fit well.
+- When placing multiple assets, pass `items: [...]` to `insert_asset` (ordered from floor furniture to containers/boards to items inside/stacked on them) so you assemble the layout in 1-2 turns.
+- For items inside concave plates/bowls/pans, set `relation="pack_inside"` (or `"inside"`), `relation="stack_on"` for vertical object-on-object stacking, or `relation="lean_on"` for utensils/items leaning at an angle against a bowl rim or board edge, and call `settle_scene` (or `settle=True`) to bake natural 6-DoF resting equilibrium.
+- When a reference image contains small clustered or stacked food/utensils inside a plate, bowl, or tray, call `inspect_image_crop` on that container's `[x_min, y_min, x_max, y_max]` region to inspect a zoomed close-up with a `surface_uv` ruler grid.
 - Use `write_xml` or `edit_xml` freely to author custom geometry, layouts, materials, lighting, and cameras.
 - Call `verify_xml` to test compilation, settling stability, and visually inspect the rendered views.
 - If MuJoCo reports compile errors, penetration, falls, or visual mismatch with the request/image, \
@@ -106,7 +109,10 @@ class SceneAgent:
         if out_dir:
             out_dir.mkdir(parents=True, exist_ok=True)
 
-        workspace = SceneWorkspace(render_root=(out_dir / "renders") if out_dir else None)
+        workspace = SceneWorkspace(
+            render_root=(out_dir / "renders") if out_dir else None,
+            reference_images=tuple(Path(p) for p in images),
+        )
         toolbox = SceneToolbox(
             catalog=self.catalog,
             workspace=workspace,
@@ -217,24 +223,27 @@ class SceneAgent:
             # Compact superseded verify_xml base64 renders in `live_messages` so multi-turn
             # HTTP payloads stay small while `trace.messages` retains all `image_ref` pointers.
             if rendered_for_turn:
-                for prev_msg in live_messages:
-                    prev_content = prev_msg.get("content")
-                    if (
-                        prev_msg.get("role") == "user"
-                        and isinstance(prev_content, list)
-                        and prev_content
-                        and isinstance(prev_content[0], dict)
-                        and str(prev_content[0].get("text", "")).startswith("Rendered MuJoCo views from verify_xml")
-                    ):
-                        prev_msg["content"] = [
-                            p for p in prev_content if isinstance(p, dict) and p.get("type") == "text"
-                        ]
-                live_obs: list[dict[str, Any]] = [
-                    {"type": "text", "text": f"Rendered MuJoCo views from verify_xml (turn {turn}):"}
-                ]
-                trace_obs: list[dict[str, Any]] = [
-                    {"type": "text", "text": f"Rendered MuJoCo views from verify_xml (turn {turn}):"}
-                ]
+                has_verify_render = any(img.get("kind") != "reference_crop" for img in rendered_for_turn)
+                if has_verify_render:
+                    for prev_msg in live_messages:
+                        prev_content = prev_msg.get("content")
+                        if (
+                            prev_msg.get("role") == "user"
+                            and isinstance(prev_content, list)
+                            and prev_content
+                            and isinstance(prev_content[0], dict)
+                            and str(prev_content[0].get("text", "")).startswith("Rendered MuJoCo views from verify_xml")
+                        ):
+                            prev_msg["content"] = [
+                                p for p in prev_content if isinstance(p, dict) and p.get("type") == "text"
+                            ]
+                header_txt = (
+                    f"Rendered MuJoCo views from verify_xml (turn {turn}):"
+                    if has_verify_render
+                    else f"Zoomed reference image crop(s) with UV grid (turn {turn}):"
+                )
+                live_obs: list[dict[str, Any]] = [{"type": "text", "text": header_txt}]
+                trace_obs: list[dict[str, Any]] = [{"type": "text", "text": header_txt}]
                 for img in rendered_for_turn:
                     live_obs.append(
                         {

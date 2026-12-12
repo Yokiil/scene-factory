@@ -513,9 +513,50 @@ def geom_signed_distance(a: GeomOBB, b: GeomOBB) -> tuple[float, Vec3]:
     return obb_signed_distance(a, b)
 
 
-def _mesh_bounds_map(root: ET.Element) -> dict[str, tuple[Vec3, Vec3]]:
-    """Compute local-frame (center, half_extents) for inline `<mesh vertex="..."/>`."""
-    bounds: dict[str, tuple[Vec3, Vec3]] = {}
+def _fit_mesh_obb(xs: list[float], ys: list[float], zs: list[float]) -> tuple[Vec3, Mat3, Vec3]:
+    """Fit tight Z-yaw oriented `(center, rot, half_extents)` preserving exact vertical `[z_min, z_max]`."""
+    lo = (min(xs), min(ys), min(zs))
+    hi = (max(xs), max(ys), max(zs))
+    aabb_center = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0)
+    aabb_half = (
+        max((hi[0] - lo[0]) / 2.0, 1e-5),
+        max((hi[1] - lo[1]) / 2.0, 1e-5),
+        max((hi[2] - lo[2]) / 2.0, 1e-5),
+    )
+    n = len(xs)
+    if n < 4 or n > 96:
+        return aabb_center, _EYE, aabb_half
+    inv_n = 1.0 / n
+    mx, my = sum(xs) * inv_n, sum(ys) * inv_n
+    cxx = cxy = cyy = 0.0
+    for vx, vy in zip(xs, ys):
+        dx, dy = vx - mx, vy - my
+        cxx += dx * dx
+        cxy += dx * dy
+        cyy += dy * dy
+    if abs(cxy) < 1e-12:
+        return aabb_center, _EYE, aabb_half
+    yaw = 0.5 * math.atan2(2.0 * cxy, cxx - cyy)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    u0 = [vx * cy + vy * sy for vx, vy in zip(xs, ys)]
+    u1 = [-vx * sy + vy * cy for vx, vy in zip(xs, ys)]
+    u0_lo, u0_hi = min(u0), max(u0)
+    u1_lo, u1_hi = min(u1), max(u1)
+    hx_obb = max((u0_hi - u0_lo) / 2.0, 1e-5)
+    hy_obb = max((u1_hi - u1_lo) / 2.0, 1e-5)
+    if hx_obb * hy_obb < 0.88 * (aabb_half[0] * aabb_half[1]):
+        u0_mid = (u0_lo + u0_hi) / 2.0
+        u1_mid = (u1_lo + u1_hi) / 2.0
+        cx_obb = cy * u0_mid - sy * u1_mid
+        cy_obb = sy * u0_mid + cy * u1_mid
+        rot: Mat3 = ((cy, -sy, 0.0), (sy, cy, 0.0), (0.0, 0.0, 1.0))
+        return (cx_obb, cy_obb, aabb_center[2]), rot, (hx_obb, hy_obb, aabb_half[2])
+    return aabb_center, _EYE, aabb_half
+
+
+def _mesh_bounds_map(root: ET.Element) -> dict[str, tuple[Vec3, Mat3, Vec3]]:
+    """Compute local-frame `(center, rotation, half_extents)` for inline `<mesh vertex="..."/>`."""
+    bounds: dict[str, tuple[Vec3, Mat3, Vec3]] = {}
     asset = root.find("asset")
     if asset is None:
         return bounds
@@ -527,16 +568,11 @@ def _mesh_bounds_map(root: ET.Element) -> dict[str, tuple[Vec3, Vec3]]:
         nums = [float(v) for v in raw_v.split()]
         if len(nums) < 3 or len(nums) % 3 != 0:
             continue
-        xs, ys, zs = nums[0::3], nums[1::3], nums[2::3]
-        lo = (min(xs), min(ys), min(zs))
-        hi = (max(xs), max(ys), max(zs))
-        center = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0)
-        half = (
-            max((hi[0] - lo[0]) / 2.0, 1e-5),
-            max((hi[1] - lo[1]) / 2.0, 1e-5),
-            max((hi[2] - lo[2]) / 2.0, 1e-5),
-        )
-        bounds[name] = (center, half)
+        sc = _vec3(mesh.attrib.get("scale"), (1.0, 1.0, 1.0))
+        xs = [v * sc[0] for v in nums[0::3]]
+        ys = [v * sc[1] for v in nums[1::3]]
+        zs = [v * sc[2] for v in nums[2::3]]
+        bounds[name] = _fit_mesh_obb(xs, ys, zs)
     return bounds
 
 
@@ -577,13 +613,33 @@ def geom_contains_xy(og: GeomOBB, cx: float, cy: float, pad_m: float = 0.0) -> t
             inside = lx <= og.half_extents[0] + pad_m and ly <= og.half_extents[1] + pad_m
         top_z = og.center[2] + abs(az[2]) * og.half_extents[2]
         return inside, top_z
-    o_min, o_max = og.aabb()
-    inside = (o_min[0] - pad_m <= cx <= o_max[0] + pad_m) and (o_min[1] - pad_m <= cy <= o_max[1] + pad_m)
-    return inside, o_max[2]
+    # Exact vertical-ray `(cx, cy, z)` vs tilted 3D OBB slab intersection
+    dx = cx - og.center[0]
+    dy = cy - og.center[1]
+    z_lo, z_hi = -1e18, 1e18
+    for axis, h_ext in zip((ax, ay, az), og.half_extents):
+        lim = max(0.0, h_ext + pad_m)
+        base = dx * axis[0] + dy * axis[1] - og.center[2] * axis[2]
+        uz = axis[2]
+        if abs(uz) < 1e-8:
+            if abs(base) > lim:
+                return False, og.center[2]
+        else:
+            z1 = (-lim - base) / uz
+            z2 = (lim - base) / uz
+            if z1 > z2:
+                z1, z2 = z2, z1
+            if z1 > z_lo:
+                z_lo = z1
+            if z2 < z_hi:
+                z_hi = z2
+            if z_lo > z_hi:
+                return False, og.center[2]
+    return True, z_hi
 
 
 def _geom_local_box_from_attrib(
-    attrib: dict[str, str], mesh_bounds: dict[str, tuple[Vec3, Vec3]]
+    attrib: dict[str, str], mesh_bounds: dict[str, tuple[Vec3, Mat3, Vec3]]
 ) -> tuple[Vec3, Vec3] | None:
     gtype = attrib.get(
         "type",
@@ -593,7 +649,15 @@ def _geom_local_box_from_attrib(
         return None
     if gtype == "mesh":
         mname = attrib.get("mesh", "")
-        return mesh_bounds.get(mname)
+        mb = mesh_bounds.get(mname)
+        if mb is None:
+            return None
+        center, mrot, mhalf = mb
+        ax, ay, az = _mat_cols(mrot)
+        ex = abs(ax[0]) * mhalf[0] + abs(ay[0]) * mhalf[1] + abs(az[0]) * mhalf[2]
+        ey = abs(ax[1]) * mhalf[0] + abs(ay[1]) * mhalf[1] + abs(az[1]) * mhalf[2]
+        ez = abs(ax[2]) * mhalf[0] + abs(ay[2]) * mhalf[1] + abs(az[2]) * mhalf[2]
+        return center, (ex, ey, ez)
     sizes = [float(v) for v in attrib.get("size", "").split()]
     if "fromto" in attrib:
         ft = [float(v) for v in attrib["fromto"].split()]
@@ -626,18 +690,27 @@ def _geom_local_box_from_attrib(
 
 def _resolve_geom_pose_and_box(
     attrib: dict[str, str],
-    mesh_bounds: dict[str, tuple[Vec3, Vec3]],
+    mesh_bounds: dict[str, tuple[Vec3, Mat3, Vec3]],
     *,
     angle_degrees: bool,
     eulerseq: str = "xyz",
 ) -> tuple[Vec3, Mat3, Vec3] | None:
-    """Resolve `(local_center, local_rotation, half_extents)` including oriented `fromto` segments."""
+    """Resolve `(local_center, local_rotation, half_extents)` including oriented `fromto` and mesh OBBs."""
     gtype = attrib.get(
         "type",
         "sphere" if "size" in attrib and len(attrib["size"].split()) == 1 else "box",
     ).lower()
     if gtype == "plane":
         return None
+    if gtype == "mesh":
+        mb = mesh_bounds.get(attrib.get("mesh", ""))
+        if mb is None:
+            return None
+        offset, mesh_rot, half = mb
+        gpos_local = _vec3(attrib.get("pos"))
+        grot_attrib = _rotation_from_attrib(attrib, angle_degrees=angle_degrees, eulerseq=eulerseq)
+        gcenter_local = _add(gpos_local, _mat_vec(grot_attrib, offset))
+        return gcenter_local, _mat_mul(grot_attrib, mesh_rot), half
     if "fromto" in attrib and gtype != "mesh":
         ft = [float(v) for v in attrib["fromto"].split()]
         if len(ft) == 6:
@@ -662,7 +735,7 @@ def _resolve_geom_pose_and_box(
 
 
 def _geom_local_box(
-    geom: ET.Element, mesh_bounds: dict[str, tuple[Vec3, Vec3]]
+    geom: ET.Element, mesh_bounds: dict[str, tuple[Vec3, Mat3, Vec3]]
 ) -> tuple[Vec3, Vec3] | None:
     return _geom_local_box_from_attrib(geom.attrib, mesh_bounds)
 
@@ -993,6 +1066,9 @@ def analyze_xml_spatial(
             colliding.append(pair)
 
     # Support / floating analysis for dynamic (freejoint) bodies.
+    geom_aabbs_by_body: dict[str, list[tuple[GeomOBB, tuple[Vec3, Vec3]]]] = {
+        bn: [(g, g.aabb()) for g in b.geoms] for bn, b in bodies.items() if b.geoms
+    }
     floating: list[dict[str, Any]] = []
     supported: list[dict[str, Any]] = []
     for bname, body in sorted(bodies.items()):
@@ -1007,16 +1083,53 @@ def analyze_xml_spatial(
             if gap_floor >= -collision_tol_m and gap_floor < best_gap:
                 best_gap = gap_floor
                 best_supporter = "floor"
+        b_gaabbs = geom_aabbs_by_body.get(bname, ())
+        b_min, b_max = body.aabb_min, body.aabb_max
         for other_name, other in bodies.items():
             if other_name == bname or not other.geoms:
                 continue
-            for og in other.geoms:
+            o_min, o_max = other.aabb_min, other.aabb_max
+            if (
+                b_max[0] < o_min[0] - 0.004
+                or o_max[0] < b_min[0] - 0.004
+                or b_max[1] < o_min[1] - 0.004
+                or o_max[1] < b_min[1] - 0.004
+                or b_min[2] > o_max[2] + max(floating_tol_m, 0.05)
+            ):
+                continue
+            sup_label = "_world_static" if other_name == "_world_static" else other_name
+            for og, (og_min, og_max) in geom_aabbs_by_body.get(other_name, ()):
                 inside_xy, top_z = geom_contains_xy(og, cx, cy, pad_m=0.002)
                 if inside_xy:
                     gap = bottom_z - top_z
                     if gap >= -collision_tol_m and gap < best_gap:
                         best_gap = gap
-                        best_supporter = og.name if other_name == "_world_static" else other_name
+                        best_supporter = og.name if sup_label == "_world_static" else sup_label
+                # Also recognize rim / multi-point footprint support (e.g. lid on hollow pot rim
+                # or board bridging a concave plate/bowl rim where center `(cx, cy)` lies over a cavity).
+                if best_gap <= floating_tol_m:
+                    continue
+                for ga, (ga_min, ga_max) in b_gaabbs:
+                    if (
+                        ga_max[0] < og_min[0] - 0.002
+                        or og_max[0] < ga_min[0] - 0.002
+                        or ga_max[1] < og_min[1] - 0.002
+                        or og_max[1] < ga_min[1] - 0.002
+                    ):
+                        continue
+                    gap_z = ga_min[2] - og_max[2]
+                    sloped_wall_support = (
+                        og_min[2] <= ga_min[2] + collision_tol_m
+                        and ga_min[2] <= og_max[2] + floating_tol_m
+                        and (not other.dynamic or other.aabb_min[2] < b_min[2] - 0.003)
+                    )
+                    if (-collision_tol_m <= gap_z <= floating_tol_m or sloped_wall_support):
+                        sd, _ = geom_signed_distance(ga, og)
+                        if -collision_tol_m <= sd <= floating_tol_m:
+                            eff_gap = max(gap_z, sd) if gap_z >= -collision_tol_m else max(0.0, sd)
+                            if eff_gap < best_gap:
+                                best_gap = eff_gap
+                                best_supporter = og.name if sup_label == "_world_static" else sup_label
         entry = {
             "body": bname,
             "supporter": best_supporter,

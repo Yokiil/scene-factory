@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .assets import AssetCatalog, sanitize_mjcf_name
 
@@ -247,6 +248,7 @@ class FragmentCache:
         *,
         name: str,
         pos: tuple[float, float, float],
+        quat_wxyz: tuple[float, float, float, float] | None = None,
         yaw_deg: float = 0.0,
         dynamic: bool = True,
         scale: float = 1.0,
@@ -263,6 +265,7 @@ class FragmentCache:
                     "geometry_sha256": entry.geometry_sha256,
                     "name": name,
                     "pos": [float(v) for v in pos],
+                    "quat_wxyz": None if quat_wxyz is None else [float(v) for v in quat_wxyz],
                     "yaw_deg": float(yaw_deg),
                     "dynamic": bool(dynamic),
                     "scale": float(scale),
@@ -289,6 +292,7 @@ class FragmentCache:
             asset_id,
             name=name,
             pos=pos,
+            quat_wxyz=quat_wxyz,
             yaw_deg=yaw_deg,
             dynamic=dynamic,
             scale=scale,
@@ -316,3 +320,137 @@ def write_xml_atomic(path: str | Path, xml: str) -> Path:
     tmp.write_text(xml, encoding="utf-8")
     tmp.replace(dest)
     return dest
+
+
+_CAMERA_PRESETS: dict[str, tuple[float, float]] = {
+    "front": (-90.0, 24.0),
+    "front_right": (-45.0, 30.0),
+    "front_left": (-135.0, 30.0),
+    "top": (-90.0, 89.0),
+    "back": (90.0, 26.0),
+}
+
+
+def compute_camera_pose(
+    *,
+    lookat: Sequence[float] = (0.0, 0.0, 0.45),
+    distance_m: float = 2.2,
+    azimuth_deg: float = -45.0,
+    elevation_deg: float = 30.0,
+) -> tuple[tuple[float, float, float], tuple[float, float, float, float, float, float]]:
+    """Convert intuitive spherical camera angles into MuJoCo `(pos, xyaxes)` in Z-up world coordinates.
+
+    Convention:
+    - `azimuth_deg = -90`: camera stands at `-Y` looking toward `+Y` (`+X` right in image).
+    - `azimuth_deg = -45`: camera stands at `(+X, -Y)` front-right oblique looking toward `lookat`.
+    - `elevation_deg > 0`: camera elevated above `lookat` looking downward.
+    """
+    tx, ty, tz = float(lookat[0]), float(lookat[1]), float(lookat[2])
+    dist = max(0.15, float(distance_m))
+    el_clamped = max(-85.0, min(89.5, float(elevation_deg)))
+    az = math.radians(float(azimuth_deg))
+    el = math.radians(el_clamped)
+
+    if el_clamped >= 88.5:
+        pos = (tx, ty - 1e-4, tz + dist)
+        xyaxes = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+        return pos, xyaxes
+
+    cx = tx + dist * math.cos(el) * math.cos(az)
+    cy = ty + dist * math.cos(el) * math.sin(az)
+    cz = tz + dist * math.sin(el)
+    fx, fy, fz = tx - cx, ty - cy, tz - cz
+    fn = math.sqrt(fx * fx + fy * fy + fz * fz) or 1.0
+    fx, fy, fz = fx / fn, fy / fn, fz / fn
+
+    # right = normalize(forward x world_up(0, 0, 1)) = normalize((fy, -fx, 0))
+    rx, ry = fy, -fx
+    rn = math.hypot(rx, ry)
+    if rn <= 1e-6:
+        right = (1.0, 0.0, 0.0)
+    else:
+        right = (rx / rn, ry / rn, 0.0)
+    # up = right x forward
+    up = (
+        right[1] * fz - right[2] * fy,
+        right[2] * fx - right[0] * fz,
+        right[0] * fy - right[1] * fx,
+    )
+    un = math.sqrt(up[0] ** 2 + up[1] ** 2 + up[2] ** 2) or 1.0
+    up = (up[0] / un, up[1] / un, up[2] / un)
+    return (cx, cy, cz), (right[0], right[1], right[2], up[0], up[1], up[2])
+
+
+def set_xml_camera(
+    scene_xml: str,
+    *,
+    name: str = "cam_overview",
+    preset: str | None = None,
+    azimuth_deg: float | None = None,
+    elevation_deg: float | None = None,
+    distance_m: float | None = None,
+    lookat: Sequence[float] | None = None,
+    fovy: float | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Insert or update a named `<camera>` in `<worldbody>` from spherical angles or a preset."""
+    from ..spatial.geometry import analyze_xml_spatial
+
+    root = ET.fromstring(scene_xml)
+    world = root.find("worldbody")
+    if world is None:
+        world = ET.SubElement(root, "worldbody")
+
+    auto_lookat = (0.0, 0.0, 0.45)
+    auto_dist = 2.2
+    try:
+        sp = analyze_xml_spatial(scene_xml)
+        pts_lo: list[tuple[float, float, float]] = []
+        pts_hi: list[tuple[float, float, float]] = []
+        for bname, body in sp.bodies.items():
+            if not body.geoms:
+                continue
+            if bname == "_world_static" and len(sp.bodies) > 1:
+                continue
+            pts_lo.append(body.aabb_min)
+            pts_hi.append(body.aabb_max)
+        if pts_lo:
+            lo = (min(p[0] for p in pts_lo), min(p[1] for p in pts_lo), min(p[2] for p in pts_lo))
+            hi = (max(p[0] for p in pts_hi), max(p[1] for p in pts_hi), max(p[2] for p in pts_hi))
+            auto_lookat = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0)
+            radius = 0.5 * math.sqrt((hi[0] - lo[0]) ** 2 + (hi[1] - lo[1]) ** 2 + (hi[2] - lo[2]) ** 2)
+            auto_dist = max(0.85, min(5.5, radius * 2.25))
+    except Exception:
+        pass
+
+    p_az, p_el = _CAMERA_PRESETS.get((preset or "").lower(), (-45.0, 30.0))
+    az_val = float(azimuth_deg) if azimuth_deg is not None else p_az
+    el_val = float(elevation_deg) if elevation_deg is not None else p_el
+    dist_val = float(distance_m) if distance_m is not None else auto_dist
+    target_val = tuple(float(v) for v in lookat) if lookat is not None else auto_lookat
+
+    pos, xyaxes = compute_camera_pose(
+        lookat=target_val,
+        distance_m=dist_val,
+        azimuth_deg=az_val,
+        elevation_deg=el_val,
+    )
+    cam_name = sanitize_mjcf_name(name)
+    cam_elem = next((c for c in world.findall("camera") if c.attrib.get("name") == cam_name), None)
+    if cam_elem is None:
+        cam_elem = ET.SubElement(world, "camera", {"name": cam_name})
+    for attr in ("euler", "quat", "axisangle", "zaxis", "target", "mode"):
+        cam_elem.attrib.pop(attr, None)
+    cam_elem.set("pos", " ".join(f"{v:.5f}" for v in pos))
+    cam_elem.set("xyaxes", " ".join(f"{v:.5f}" for v in xyaxes))
+    if fovy is not None:
+        cam_elem.set("fovy", f"{max(10.0, min(120.0, float(fovy))):.2f}")
+
+    info = {
+        "camera": cam_name,
+        "pos": [round(v, 4) for v in pos],
+        "lookat": [round(v, 4) for v in target_val],
+        "distance_m": round(dist_val, 4),
+        "azimuth_deg": round(az_val, 2),
+        "elevation_deg": round(el_val, 2),
+    }
+    return format_xml(root), info

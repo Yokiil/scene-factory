@@ -22,5 +22,22 @@
   "retrieved_at": "2026-09-12",
   "status": "imported",
   "result": "passed",
-  "issues": []
+  "issues": [],
+  "geometry_sha256": "3800f39ebc2bce7c8ed11fbfbafb588e510d3b0b0548d88f22a854905be00176",
+  "glb_conversion": {
+    "bbox_m": [
+      2.0,
+      0.9,
+      0.9
+    ],
+    "up_axis": "Y",
+    "yaw_90": false,
+    "scale_mode": "fit_bbox",
+    "collision_method": "voxel",
+    "has_cavity": false,
+    "cavity": null,
+    "visual_part_count": 1,
+    "collision_part_count": 25,
+    "visual_triangle_count": 812
+  }
 }

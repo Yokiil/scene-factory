@@ -35,7 +35,37 @@
       "bytes": 52668
     }
   ],
-  "geometry_sha256": "5f93025155681ac3d02cfda2cb1578d771aa469959375884314d0b78f7c084aa",
+  "geometry_sha256": "382a15d2a339d4c3f0eb04a3adc09e0f172f25a9318ace0ad2e812633ab97e85",
   "usd_sha256": "2c68ad2a46b139e8142ed55ee1605cfcf731c253396d3dc717a28fd23935c89d",
-  "collision_sha256": "50398c3faecfd9659d0c6d39e272bb1860ecf44101f5a6a49b75f24fe193fd72"
+  "collision_sha256": "50398c3faecfd9659d0c6d39e272bb1860ecf44101f5a6a49b75f24fe193fd72",
+  "glb_conversion": {
+    "bbox_m": [
+      0.24,
+      0.24,
+      0.024
+    ],
+    "up_axis": "Y",
+    "yaw_90": false,
+    "scale_mode": "fit_bbox",
+    "collision_method": "radial_concave_vessel",
+    "has_cavity": true,
+    "cavity": {
+      "center_xy": [
+        0.0,
+        0.0
+      ],
+      "well_size_xy": [
+        0.18333,
+        0.18333
+      ],
+      "well_radius_m": 0.09167,
+      "opening_radius_m": 0.11667,
+      "well_bottom_z": -0.006,
+      "rim_z": 0.012,
+      "depth_m": 0.018
+    },
+    "visual_part_count": 1,
+    "collision_part_count": 17,
+    "visual_triangle_count": 508
+  }
 }

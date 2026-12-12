@@ -32,5 +32,19 @@
   "retrieved_at": "2026-09-12",
   "status": "imported",
   "result": "passed",
-  "issues": []
+  "issues": [],
+  "geometry_sha256": "b9538c149961f79a4f5f0978697cde1a62a9c145e37df2500451540caeb111da",
+  "glb_conversion": {
+    "bbox_m": [
+      0.265,
+      0.055,
+      0.022
+    ],
+    "up_axis": "Y",
+    "yaw_90": true,
+    "scale_mode": "uniform_contain",
+    "visual_part_count": 1,
+    "collision_part_count": 6,
+    "visual_triangle_count": 752
+  }
 }
