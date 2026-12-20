@@ -92,13 +92,13 @@ def _build_minimal_test_glb(path: Path) -> Path:
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "pyramid_node"}],
-        "materials": [
-            {"pbrMetallicRoughness": {"baseColorFactor": [0.85, 0.32, 0.18, 1.0]}}
-        ],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.85, 0.32, 0.18, 1.0]}}],
         "meshes": [
             {
                 "name": "pyramid",
-                "primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0, "mode": 4}],
+                "primitives": [
+                    {"attributes": {"POSITION": 0}, "indices": 1, "material": 0, "mode": 4}
+                ],
             }
         ],
         "bufferViews": [
@@ -129,7 +129,7 @@ def _build_minimal_test_glb(path: Path) -> Path:
 def test_all_42_glb_assets_activated_and_dynamic_glb_import(tmp_path: Path) -> None:
     catalog = AssetCatalog()
     detailed_ids = [a.asset_id for a in catalog.list_all() if a.has_mesh_geometry]
-    assert len(detailed_ids) >= 42
+    assert len(detailed_ids) >= 43
     for must_have in (
         "coffee_table_oak",
         "sofa_basic",
@@ -137,12 +137,21 @@ def test_all_42_glb_assets_activated_and_dynamic_glb_import(tmp_path: Path) -> N
         "cutting_board_wood",
         "bowl_001",
         "plate_001",
+        "knife_001",
+        "mug_001",
         "mug_blue",
     ):
         assert must_have in detailed_ids
         parts = catalog.load_mesh_parts(must_have)
         assert parts and any(p.get("role") == "visual" for p in parts)
         assert any(p.get("role") == "collision" for p in parts)
+
+    mug_entry = catalog.get("mug_001")
+    assert mug_entry.has_mesh_geometry is True
+    assert mug_entry.cavity is not None
+    mug_parts = catalog.load_mesh_parts("mug_001")
+    assert mug_parts is not None
+    assert sum(1 for p in mug_parts if p.get("role") == "collision") == 30
 
     # Dynamic import of a fresh external .glb into an isolated temporary catalog
     mini_assets = tmp_path / "assets"
@@ -180,7 +189,12 @@ def test_image_to_3d_support_uv_stacking_collision_nudge_and_camera_config() -> 
     # 1) Place oak coffee table on floor, cutting board on table via surface_uv, and apple on cutting board!
     r_tab, _ = toolbox.execute(
         "insert_asset",
-        {"asset_id": "coffee_table_oak", "name": "coffee_table", "support": "floor", "dynamic": False},
+        {
+            "asset_id": "coffee_table_oak",
+            "name": "coffee_table",
+            "support": "floor",
+            "dynamic": False,
+        },
     )
     assert r_tab["ok"] is True and r_tab["detailed_mesh"] is True
 
@@ -211,11 +225,21 @@ def test_image_to_3d_support_uv_stacking_collision_nudge_and_camera_config() -> 
     # 2) Place two mugs at identical surface_uv -> automatic spiral de-penetration nudges the second mug!
     r_m1, _ = toolbox.execute(
         "insert_asset",
-        {"asset_id": "mug_blue", "name": "mug_near", "support": "coffee_table", "surface_uv": [0.4, -0.5]},
+        {
+            "asset_id": "mug_blue",
+            "name": "mug_near",
+            "support": "coffee_table",
+            "surface_uv": [0.4, -0.5],
+        },
     )
     r_m2, _ = toolbox.execute(
         "insert_asset",
-        {"asset_id": "mug_cream", "name": "mug_overlap", "support": "coffee_table", "surface_uv": [0.4, -0.5]},
+        {
+            "asset_id": "mug_cream",
+            "name": "mug_overlap",
+            "support": "coffee_table",
+            "surface_uv": [0.4, -0.5],
+        },
     )
     assert r_m1["ok"] is True and r_m2["ok"] is True
     assert "collision_nudge_xy_m" in r_m2
@@ -224,17 +248,32 @@ def test_image_to_3d_support_uv_stacking_collision_nudge_and_camera_config() -> 
     #    and rotated 180-deg shelf with camera-aligned `surface_uv`!
     r_ket, _ = toolbox.execute(
         "insert_asset",
-        {"asset_id": "electric_kettle_basic", "name": "kettle_back", "support": "coffee_table", "surface_uv": [0.4, 0.6]},
+        {
+            "asset_id": "electric_kettle_basic",
+            "name": "kettle_back",
+            "support": "coffee_table",
+            "surface_uv": [0.4, 0.6],
+        },
     )
     assert r_ket["ok"] is True
 
     r_plate, _ = toolbox.execute(
         "insert_asset",
-        {"asset_id": "plate_001", "name": "plate_concave", "support": "coffee_table", "surface_uv": [-0.6, 0.85]},
+        {
+            "asset_id": "plate_001",
+            "name": "plate_concave",
+            "support": "coffee_table",
+            "surface_uv": [-0.6, 0.85],
+        },
     )
     r_apple_in_plate, _ = toolbox.execute(
         "insert_asset",
-        {"asset_id": "apple_basic", "name": "apple_in_plate", "support": "plate_concave", "surface_uv": [0.0, 0.0]},
+        {
+            "asset_id": "apple_basic",
+            "name": "apple_in_plate",
+            "support": "plate_concave",
+            "surface_uv": [0.0, 0.0],
+        },
     )
     assert r_plate["ok"] is True and r_apple_in_plate["ok"] is True
 
@@ -260,7 +299,9 @@ def test_image_to_3d_support_uv_stacking_collision_nudge_and_camera_config() -> 
         },
     )
     assert r_shelf["ok"] is True and r_box_right["ok"] is True
-    assert r_box_right["resolved_pos_m"][0] > 0.1  # u=+0.6 remains camera-right (+X) despite shelf yaw=180!
+    assert (
+        r_box_right["resolved_pos_m"][0] > 0.1
+    )  # u=+0.6 remains camera-right (+X) despite shelf yaw=180!
 
     r_cam, _ = toolbox.execute(
         "configure_camera",
@@ -272,14 +313,23 @@ def test_image_to_3d_support_uv_stacking_collision_nudge_and_camera_config() -> 
     assert sp.colliding_pairs == []
     assert sp.floating_bodies == []
     # Foreground mug_near (v=-0.5) must be closer to cam_front than background kettle_back (v=+0.6)!
-    assert sp.camera_sspace_coords["mug_near"]["distance"] > sp.camera_sspace_coords["kettle_back"]["distance"]
+    assert (
+        sp.camera_sspace_coords["mug_near"]["distance"]
+        > sp.camera_sspace_coords["kettle_back"]["distance"]
+    )
 
     # 4) Moving a parent supporter (`coffee_table`) automatically carries supported children (`board`, `apple`, etc.),
     #    and batch `insert_asset(items=[...])` assembles multi-object hierarchies in a single call!
     old_apple_y = sp.bodies["apple"].world_pos[1]
     r_move_tab, _ = toolbox.execute(
         "insert_asset",
-        {"asset_id": "coffee_table_oak", "name": "coffee_table", "support": "floor", "pos": [0.0, -0.25, 0.0], "dynamic": False},
+        {
+            "asset_id": "coffee_table_oak",
+            "name": "coffee_table",
+            "support": "floor",
+            "pos": [0.0, -0.25, 0.0],
+            "dynamic": False,
+        },
     )
     assert r_move_tab["ok"] is True
     assert "apple" in r_move_tab.get("moved_supported_children", [])
@@ -293,9 +343,24 @@ def test_image_to_3d_support_uv_stacking_collision_nudge_and_camera_config() -> 
         "insert_asset",
         {
             "items": [
-                {"asset_id": "coffee_table_oak", "name": "tab", "support": "floor", "dynamic": False},
-                {"asset_id": "cutting_board_wood", "name": "cb", "support": "tab", "surface_uv": [-0.4, 0.0]},
-                {"asset_id": "apple_basic", "name": "ap", "support": "cb", "surface_uv": [0.0, 0.0]},
+                {
+                    "asset_id": "coffee_table_oak",
+                    "name": "tab",
+                    "support": "floor",
+                    "dynamic": False,
+                },
+                {
+                    "asset_id": "cutting_board_wood",
+                    "name": "cb",
+                    "support": "tab",
+                    "surface_uv": [-0.4, 0.0],
+                },
+                {
+                    "asset_id": "apple_basic",
+                    "name": "ap",
+                    "support": "cb",
+                    "surface_uv": [0.0, 0.0],
+                },
             ]
         },
     )
@@ -309,7 +374,14 @@ def test_cavity_pack_inside_lean_on_and_image_crop_uv_ruler(tmp_path: Path) -> N
     from scene_factory.core.tools import SceneWorkspace
 
     cat = AssetCatalog()
-    for vid in ("plate_001", "kd_plate_01", "bowl_001", "kd_bowl_01", "frying_pan_basic"):
+    for vid in (
+        "plate_001",
+        "kd_plate_01",
+        "bowl_001",
+        "kd_bowl_01",
+        "mug_001",
+        "frying_pan_basic",
+    ):
         assert cat.get(vid).cavity is not None, f"expected cavity metadata on {vid}"
     for non_vid in ("coffee_table_oak", "sofa_basic", "cutting_board_wood"):
         assert cat.get(non_vid).cavity is None, f"unexpected cavity on {non_vid}"
@@ -342,8 +414,18 @@ def test_cavity_pack_inside_lean_on_and_image_crop_uv_ruler(tmp_path: Path) -> N
         "insert_asset",
         {
             "items": [
-                {"asset_id": "coffee_table_oak", "name": "table", "support": "floor", "dynamic": False},
-                {"asset_id": "plate_001", "name": "dinner_plate", "support": "table", "surface_uv": [-0.45, 0.0]},
+                {
+                    "asset_id": "coffee_table_oak",
+                    "name": "table",
+                    "support": "floor",
+                    "dynamic": False,
+                },
+                {
+                    "asset_id": "plate_001",
+                    "name": "dinner_plate",
+                    "support": "table",
+                    "surface_uv": [-0.45, 0.0],
+                },
                 {
                     "asset_id": "apple_basic",
                     "name": "food_apple",
@@ -365,7 +447,12 @@ def test_cavity_pack_inside_lean_on_and_image_crop_uv_ruler(tmp_path: Path) -> N
                     "relation": "pack_inside",
                     "surface_uv": [0.0, 0.6],
                 },
-                {"asset_id": "kd_bowl_01", "name": "soup_bowl", "support": "table", "surface_uv": [0.50, 0.0]},
+                {
+                    "asset_id": "kd_bowl_01",
+                    "name": "soup_bowl",
+                    "support": "table",
+                    "surface_uv": [0.50, 0.0],
+                },
                 {
                     "asset_id": "dessert_pink_mini_cake_01",
                     "name": "bowl_item",
@@ -413,13 +500,52 @@ def test_mujoco_drop_and_settle_6dof_baking() -> None:
         {
             "settle": True,
             "items": [
-                {"asset_id": "coffee_table_oak", "name": "table", "support": "floor", "dynamic": False},
-                {"asset_id": "plate_001", "name": "plate", "support": "table", "surface_uv": [-0.45, 0.0]},
-                {"asset_id": "apple_basic", "name": "f1", "support": "plate", "relation": "pack_inside", "surface_uv": [-0.5, 0.0]},
-                {"asset_id": "dessert_cream_cupcake_01", "name": "f2", "support": "plate", "relation": "pack_inside", "surface_uv": [0.5, 0.0]},
-                {"asset_id": "kd_bowl_01", "name": "bowl", "support": "table", "surface_uv": [0.45, 0.0]},
-                {"asset_id": "apple_basic", "name": "b_apple", "support": "bowl", "relation": "inside", "surface_uv": [-0.25, 0.0]},
-                {"asset_id": "wooden_spoon_basic", "name": "spoon", "support": "bowl", "relation": "lean_on", "surface_uv": [0.75, 0.15]},
+                {
+                    "asset_id": "coffee_table_oak",
+                    "name": "table",
+                    "support": "floor",
+                    "dynamic": False,
+                },
+                {
+                    "asset_id": "plate_001",
+                    "name": "plate",
+                    "support": "table",
+                    "surface_uv": [-0.45, 0.0],
+                },
+                {
+                    "asset_id": "apple_basic",
+                    "name": "f1",
+                    "support": "plate",
+                    "relation": "pack_inside",
+                    "surface_uv": [-0.5, 0.0],
+                },
+                {
+                    "asset_id": "dessert_cream_cupcake_01",
+                    "name": "f2",
+                    "support": "plate",
+                    "relation": "pack_inside",
+                    "surface_uv": [0.5, 0.0],
+                },
+                {
+                    "asset_id": "kd_bowl_01",
+                    "name": "bowl",
+                    "support": "table",
+                    "surface_uv": [0.45, 0.0],
+                },
+                {
+                    "asset_id": "apple_basic",
+                    "name": "b_apple",
+                    "support": "bowl",
+                    "relation": "inside",
+                    "surface_uv": [-0.25, 0.0],
+                },
+                {
+                    "asset_id": "wooden_spoon_basic",
+                    "name": "spoon",
+                    "support": "bowl",
+                    "relation": "lean_on",
+                    "surface_uv": [0.75, 0.15],
+                },
             ],
         },
     )
@@ -427,7 +553,9 @@ def test_mujoco_drop_and_settle_6dof_baking() -> None:
     assert res["settle_report"]["ok"] is True
     assert res["settle_report"]["settled_count"] == 6
 
-    plaus = evaluate_scene_plausibility(tb.workspace.xml, expected_min_bodies=7, expected_min_dynamic=6)
+    plaus = evaluate_scene_plausibility(
+        tb.workspace.xml, expected_min_bodies=7, expected_min_dynamic=6
+    )
     assert plaus.compiled is True
     assert plaus.has_direct_collision is False
     assert plaus.has_floating is False
@@ -436,3 +564,44 @@ def test_mujoco_drop_and_settle_6dof_baking() -> None:
     assert plaus.geometry_plausible is True
     assert plaus.max_settle_displacement_m < 0.005
 
+
+def test_mug_001_mujoco_settle_and_cavity_support() -> None:
+    from conftest import require_mujoco
+    from scene_factory.core.verifier import verify_mujoco_xml
+
+    require_mujoco()
+    tb = SceneToolbox()
+    res, _ = tb.execute(
+        "insert_asset",
+        {
+            "settle": True,
+            "items": [
+                {
+                    "asset_id": "coffee_table_oak",
+                    "name": "table",
+                    "support": "floor",
+                    "dynamic": False,
+                },
+                {
+                    "asset_id": "mug_001",
+                    "name": "ycb_mug",
+                    "support": "table",
+                    "surface_uv": [0.0, 0.0],
+                },
+                {
+                    "asset_id": "wooden_spoon_basic",
+                    "name": "spoon",
+                    "support": "ycb_mug",
+                    "relation": "lean_on",
+                    "surface_uv": [0.8, 0.1],
+                },
+            ],
+        },
+    )
+    assert res["ok"] is True
+    report = verify_mujoco_xml(tb.workspace.xml, render=False, settle_steps=200)
+    assert report.compiled is True
+    assert report.settled_stable is True
+    assert report.score == 1.0
+    assert ("ycb_mug", "table") in report.support_pairs
+    assert ("spoon", "ycb_mug") in report.support_pairs

@@ -13,10 +13,12 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-from ..core.assets import AssetCatalog, sanitize_mjcf_name
-from ..core.mjcf import FragmentCache, create_base_xml, merge_fragment
+from ..core.assets import AssetCatalog
+from ..core.mjcf import FragmentCache, create_base_xml
+from ..core.photo import assemble_photo
+from ..core.preview_glb import export_glb
 from ..core.randomizer import randomize_xml
-from ..core.tools import resolve_support_placement
+from ..core.tools import SceneToolbox, SceneWorkspace
 from ..core.verifier import verify_mujoco_xml
 from ..spatial.geometry import analyze_xml_spatial
 
@@ -39,13 +41,19 @@ _MCP_TOOLS: list[dict[str, Any]] = [
         "name": "compose_assets_xml",
         "description": (
             "Quickly assemble a base MuJoCo XML containing one or more local 3D library assets "
-            "(supports explicit `pos` OR relative `support` + `surface_uv` / `surface_xy` with auto resting height)."
+            "(supports explicit `pos` OR relative `support` + `relation` + `surface_uv` / `surface_xy`, "
+            "plus optional 6-DoF `settle`)."
         ),
         "inputSchema": {
             "type": "object",
             "required": ["objects"],
             "properties": {
                 "model_name": {"type": "string", "default": "scene_factory_scene"},
+                "settle": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Run quasi-static 6-DoF Drop-and-Settle and bake resting poses.",
+                },
                 "objects": {
                     "type": "array",
                     "items": {
@@ -54,14 +62,41 @@ _MCP_TOOLS: list[dict[str, Any]] = [
                         "properties": {
                             "asset_id": {"type": "string"},
                             "name": {"type": "string"},
-                            "pos": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                            "pos": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "minItems": 3,
+                                "maxItems": 3,
+                            },
                             "support": {"type": "string"},
                             "support_surface": {"type": "string"},
-                            "surface_uv": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
-                            "surface_xy": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                            "relation": {
+                                "type": "string",
+                                "enum": ["on", "inside", "pack_inside", "stack_on", "lean_on"],
+                                "default": "on",
+                            },
+                            "surface_uv": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "minItems": 2,
+                                "maxItems": 2,
+                            },
+                            "surface_xy": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "minItems": 2,
+                                "maxItems": 2,
+                            },
                             "yaw_deg": {"type": "number", "default": 0.0},
+                            "tilt_deg": {"type": "number"},
                             "dynamic": {"type": "boolean", "default": True},
                             "scale": {"type": "number", "default": 1.0},
+                            "rgba": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "minItems": 4,
+                                "maxItems": 4,
+                            },
                         },
                     },
                 },
@@ -82,7 +117,12 @@ _MCP_TOOLS: list[dict[str, Any]] = [
                 "asset_id": {"type": "string"},
                 "name": {"type": "string"},
                 "category": {"type": "string", "default": "object"},
-                "bbox_m": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "bbox_m": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 3,
+                    "maxItems": 3,
+                },
                 "mass_kg": {"type": "number", "default": 0.5},
                 "up_axis": {"type": "string", "enum": ["auto", "Y", "Z"], "default": "auto"},
             },
@@ -99,6 +139,12 @@ _MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["xml"],
             "properties": {
                 "xml": {"type": "string"},
+                "allow_static": {"type": "boolean", "default": False},
+                "required_dynamic": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "default": [],
+                },
                 "settle_steps": {"type": "integer", "default": 150},
                 "render": {"type": "boolean", "default": False},
                 "render_dir": {"type": "string"},
@@ -144,6 +190,42 @@ _MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "export_scene_glb",
+        "description": (
+            "Export visible MuJoCo XML geometry into a self-contained Y-up binary glTF 2.0 (.glb) file."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["xml", "output_path"],
+            "properties": {
+                "xml": {"type": "string"},
+                "output_path": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "assemble_photo_scene",
+        "description": (
+            "Deterministically assemble a 3D MuJoCo scene, GLB preview, and physics audit report "
+            "from a reference photo and an annotated layout object (offline, no internal LLM call)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["image_path", "layout", "output_dir"],
+            "properties": {
+                "image_path": {"type": "string"},
+                "layout": {"type": "object"},
+                "output_dir": {"type": "string"},
+                "required_dynamic": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "default": [],
+                },
+                "render": {"type": "boolean", "default": True},
+            },
+        },
+    },
 ]
 
 
@@ -175,7 +257,9 @@ class MCPServer:
         if method == "tools/list":
             return self._ok(req_id, {"tools": _MCP_TOOLS})
         if method == "tools/call":
-            return self._call_tool(req_id, str(params.get("name", "")), dict(params.get("arguments") or {}))
+            return self._call_tool(
+                req_id, str(params.get("name", "")), dict(params.get("arguments") or {})
+            )
         return self._err(req_id, -32601, f"method not found: {method!r}")
 
     def _call_tool(self, req_id: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -191,48 +275,32 @@ class MCPServer:
 
             if name == "compose_assets_xml":
                 xml = create_base_xml(str(args.get("model_name", "scene_factory_scene")))
-                body_assets: dict[str, tuple[str, float]] = {}
-                for obj in args["objects"]:
-                    aid = str(obj["asset_id"])
-                    bname = str(obj["name"])
-                    yaw = float(obj.get("yaw_deg", 0.0))
-                    dyn = bool(obj.get("dynamic", True))
-                    scale = float(obj.get("scale", 1.0))
-                    if obj.get("support"):
-                        pos, _ = resolve_support_placement(
-                            xml,
-                            self.catalog,
-                            self.fragments,
-                            asset_id=aid,
-                            body_name=bname,
-                            support=str(obj["support"]),
-                            support_surface=obj.get("support_surface"),
-                            surface_uv=obj.get("surface_uv"),
-                            surface_xy=obj.get("surface_xy"),
-                            pos_hint=obj.get("pos"),
-                            yaw_deg=yaw,
-                            dynamic=dyn,
-                            scale=scale,
-                            body_assets=body_assets,
-                        )
-                    else:
-                        raw_p = obj["pos"]
-                        pos = (float(raw_p[0]), float(raw_p[1]), float(raw_p[2]))
-                    assets, body, detailed, _ = self.fragments.get_or_build(
-                        aid,
-                        name=bname,
-                        pos=pos,
-                        yaw_deg=yaw,
-                        dynamic=dyn,
-                        scale=scale,
+                objects = list(args["objects"])
+                payload_out: dict[str, Any] = {}
+                if objects:
+                    ws = SceneWorkspace(xml=xml)
+                    tb = SceneToolbox(catalog=self.catalog, workspace=ws)
+                    tb.fragments = self.fragments
+                    res, _ = tb.execute(
+                        "insert_asset",
+                        {"items": objects, "settle": bool(args.get("settle", False))},
                     )
-                    xml = merge_fragment(xml, assets, body, enable_multiccd=detailed)
-                    body_assets[str(body.attrib.get("name") or sanitize_mjcf_name(bname))] = (aid, scale)
-                return self._tool_ok(req_id, {"xml": xml, "fragment_cache": self.fragments.stats()})
+                    if not res.get("ok"):
+                        raise ValueError(str(res.get("error") or "compose_assets_xml failed"))
+                    xml = ws.xml
+                    if "settle_report" in res:
+                        payload_out["settle_report"] = res["settle_report"]
+                payload_out["xml"] = xml
+                payload_out["fragment_cache"] = self.fragments.stats()
+                return self._tool_ok(req_id, payload_out)
 
             if name == "import_glb_asset":
                 bbox_raw = args.get("bbox_m")
-                bbox = (float(bbox_raw[0]), float(bbox_raw[1]), float(bbox_raw[2])) if bbox_raw else None
+                bbox = (
+                    (float(bbox_raw[0]), float(bbox_raw[1]), float(bbox_raw[2]))
+                    if bbox_raw
+                    else None
+                )
                 entry = self.catalog.import_glb(
                     Path(str(args["glb_path"])),
                     asset_id=str(args["asset_id"]),
@@ -246,8 +314,11 @@ class MCPServer:
 
             if name == "verify_mujoco_xml":
                 want_render = bool(args.get("render", False))
+                req_dyn = tuple(str(x) for x in (args.get("required_dynamic") or ()))
                 report = verify_mujoco_xml(
                     str(args["xml"]),
+                    allow_static=bool(args.get("allow_static", False)),
+                    required_dynamic=req_dyn,
                     settle_steps=int(args.get("settle_steps", 150)),
                     render=want_render,
                     render_dir=Path(args["render_dir"]) if args.get("render_dir") else None,
@@ -310,6 +381,49 @@ class MCPServer:
                     crosscheck_mujoco=bool(args.get("crosscheck_mujoco", False)),
                 )
                 return self._tool_ok(req_id, analysis.to_dict())
+
+            if name == "export_scene_glb":
+                out_path = Path(str(args["output_path"]))
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                summary = export_glb(str(args["xml"]), out_path)
+                return self._tool_ok(req_id, {"output_path": str(out_path.resolve()), **summary})
+
+            if name == "assemble_photo_scene":
+                out_dir = Path(str(args["output_dir"]))
+                req_dyn = tuple(str(x) for x in (args.get("required_dynamic") or ()))
+                want_render = bool(args.get("render", True))
+                quality = assemble_photo(
+                    Path(str(args["image_path"])),
+                    dict(args["layout"]),
+                    out_dir,
+                    self.catalog,
+                    req_dyn,
+                    render=want_render,
+                )
+                image_blocks = [
+                    {
+                        "type": "image",
+                        "data": item["png_base64"],
+                        "mimeType": "image/png",
+                    }
+                    for item in quality.get("renders", [])
+                    if want_render and item.get("png_base64")
+                ]
+                cleaned_quality = dict(quality)
+                cleaned_quality["renders"] = [
+                    {k: v for k, v in item.items() if k != "png_base64"}
+                    for item in quality.get("renders", [])
+                ]
+                return self._tool_ok(
+                    req_id,
+                    {
+                        "output_dir": str(out_dir.resolve()),
+                        "scene_xml_path": str((out_dir / "scene.xml").resolve()),
+                        "scene_glb_path": str((out_dir / "scene.glb").resolve()),
+                        "quality": cleaned_quality,
+                    },
+                    extra_content=image_blocks,
+                )
 
             return self._err(req_id, -32602, f"unknown tool: {name!r}")
         except Exception as exc:

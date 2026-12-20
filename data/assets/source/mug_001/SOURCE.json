@@ -11,7 +11,11 @@
   "source_geometry": "textured.glb",
   "visual_transform": {
     "up_axis": "Z",
-    "rotation_euler_deg": [0, 0, 0],
+    "rotation_euler_deg": [
+      0,
+      0,
+      0
+    ],
     "scale_mode": "uniform_contain",
     "anchor": "bottom_center"
   },
@@ -39,6 +43,38 @@
   "retrieved_at": "2026-08-21T02:05:57.309640+00:00",
   "status": "imported",
   "result": "passed",
-  "output_dir": "data/assets/source/ycb_025_mug",
-  "issues": []
+  "output_dir": "data/assets/source/mug_001",
+  "issues": [],
+  "idempotent": true,
+  "geometry_sha256": "f4aba8178b5a9841175fb062c5ba587f3f86b7e71cd319f68a31dc536d078891",
+  "glb_conversion": {
+    "bbox_m": [
+      0.11694,
+      0.09308,
+      0.08135
+    ],
+    "up_axis": "Z",
+    "yaw_90": false,
+    "scale_mode": "fit_bbox",
+    "collision_method": "decomp_glb",
+    "has_cavity": true,
+    "cavity": {
+      "center_xy": [
+        -0.01137,
+        0.00129
+      ],
+      "well_size_xy": [
+        0.0406,
+        0.04266
+      ],
+      "well_radius_m": 0.0203,
+      "opening_radius_m": 0.04266,
+      "well_bottom_z": -0.03752,
+      "rim_z": 0.04083,
+      "depth_m": 0.07835
+    },
+    "visual_part_count": 1,
+    "collision_part_count": 30,
+    "visual_triangle_count": 799
+  }
 }

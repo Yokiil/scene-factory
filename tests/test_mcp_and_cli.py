@@ -33,7 +33,12 @@ def test_mcp_stdio_plugin_roundtrip() -> None:
                 "arguments": {
                     "model_name": "mcp_demo",
                     "objects": [
-                        {"asset_id": "kd_mug_01", "name": "mug_1", "pos": [0.0, 0.0, 0.055], "dynamic": True}
+                        {
+                            "asset_id": "kd_mug_01",
+                            "name": "mug_1",
+                            "pos": [0.0, 0.0, 0.055],
+                            "dynamic": True,
+                        }
                     ],
                 },
             },
@@ -58,13 +63,17 @@ def test_mcp_stdio_plugin_roundtrip() -> None:
     assert len(replies) == 5
     assert replies[0]["result"]["serverInfo"]["name"] == "scene-factory"
     tool_names = {t["name"] for t in replies[1]["result"]["tools"]}
-    assert {
+    assert len(tool_names) == 8
+    assert tool_names == {
         "search_assets",
         "compose_assets_xml",
+        "import_glb_asset",
         "verify_mujoco_xml",
         "randomize_mujoco_xml",
         "spatial_check_xml",
-    } <= tool_names
+        "export_scene_glb",
+        "assemble_photo_scene",
+    }
 
     composed = json.loads(replies[3]["result"]["content"][0]["text"])
     assert "<mujoco" in composed["xml"] and "mug_1" in composed["xml"]
@@ -72,7 +81,9 @@ def test_mcp_stdio_plugin_roundtrip() -> None:
     assert spatial["body_count"] == 1 and spatial["assembly_valid"] is True
 
 
-def test_cli_assets_plugins_verify_and_randomize(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_assets_plugins_verify_and_randomize(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert cli_main(["assets", "--query", "table", "--limit", "5"]) == 0
     assets_out = json.loads(capsys.readouterr().out)
     assert assets_out["matches"]
@@ -95,7 +106,12 @@ def test_cli_assets_plugins_verify_and_randomize(tmp_path: Path, capsys: pytest.
     assert ver_out["compiled"] is True and ver_out["settled_stable"] is True
 
     rnd_dir = tmp_path / "variants"
-    assert cli_main(["randomize", str(xml_path), "--count", "3", "--seed", "9", "--output", str(rnd_dir)]) == 0
+    assert (
+        cli_main(
+            ["randomize", str(xml_path), "--count", "3", "--seed", "9", "--output", str(rnd_dir)]
+        )
+        == 0
+    )
     rnd_out = json.loads(capsys.readouterr().out)
     assert rnd_out["stats"]["generated_count"] == 3
     assert len(list(rnd_dir.glob("variant_*.xml"))) == 3
@@ -137,3 +153,318 @@ def test_mcp_verify_emits_image_blocks_when_rendered(monkeypatch: pytest.MonkeyP
     assert blocks[0]["type"] == "text"
     assert blocks[1] == {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}
 
+
+def test_mcp_jsonrpc_errors_and_extended_contracts(tmp_path: Path) -> None:
+    from scene_factory.core.image_ops import encode_rgb_png
+    from scene_factory.plugin_api import MCPServer
+
+    # 1. JSON-RPC error branches (-32700 parse error, -32601 unknown method, -32602 unknown tool, isError)
+    raw_lines = [
+        "{broken json",
+        json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json.dumps({"jsonrpc": "2.0", "id": 10, "method": "ping"}),
+        json.dumps({"jsonrpc": "2.0", "id": 11, "method": "unknown/method"}),
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {"name": "nonexistent_tool", "arguments": {}},
+            }
+        ),
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {
+                    "name": "compose_assets_xml",
+                    "arguments": {
+                        "objects": [
+                            {"asset_id": "missing_asset_xyz", "name": "bad", "support": "floor"}
+                        ]
+                    },
+                },
+            }
+        ),
+    ]
+    stdin = io.StringIO("\n".join(raw_lines) + "\n")
+    stdout = io.StringIO()
+    assert run_stdio_server(stdin=stdin, stdout=stdout) == 0
+    replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+    assert len(replies) == 5  # notifications/initialized emits no reply
+    assert replies[0]["error"]["code"] == -32700
+    assert replies[1]["result"] == {}
+    assert replies[2]["error"]["code"] == -32601
+    assert replies[3]["error"]["code"] == -32602
+    assert replies[4]["result"]["isError"] is True
+
+    # 2. compose_assets_xml with `relation` (`pack_inside` + `lean_on`) works analytically
+    server = MCPServer()
+    comp_reply = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "compose_assets_xml",
+                "arguments": {
+                    "model_name": "mcp_relations",
+                    "settle": False,
+                    "objects": [
+                        {
+                            "asset_id": "kd_bowl_01",
+                            "name": "bowl",
+                            "support": "floor",
+                            "dynamic": False,
+                        },
+                        {
+                            "asset_id": "apple_basic",
+                            "name": "apple",
+                            "support": "bowl",
+                            "relation": "inside",
+                            "surface_uv": [-0.2, 0.0],
+                        },
+                        {
+                            "asset_id": "wooden_spoon_basic",
+                            "name": "spoon",
+                            "support": "bowl",
+                            "relation": "lean_on",
+                            "surface_uv": [0.75, 0.1],
+                        },
+                    ],
+                },
+            },
+        }
+    )
+    assert comp_reply is not None and "isError" not in comp_reply["result"]
+    comp_data = json.loads(comp_reply["result"]["content"][0]["text"])
+    assert "spoon" in comp_data["xml"] and "quat=" in comp_data["xml"]
+
+    # 3. Real MuJoCo contracts: settle=True, allow_static / required_dynamic, export_scene_glb, assemble_photo_scene
+    require_mujoco()
+    settled_reply = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "compose_assets_xml",
+                "arguments": {
+                    "model_name": "mcp_settled",
+                    "settle": True,
+                    "objects": [
+                        {
+                            "asset_id": "kd_plate_01",
+                            "name": "plate",
+                            "support": "floor",
+                            "dynamic": False,
+                        },
+                        {
+                            "asset_id": "apple_basic",
+                            "name": "apple",
+                            "support": "plate",
+                            "relation": "pack_inside",
+                            "surface_uv": [0.0, 0.0],
+                        },
+                    ],
+                },
+            },
+        }
+    )
+    settled_data = json.loads(settled_reply["result"]["content"][0]["text"])
+    assert settled_data["settle_report"]["ok"] is True
+
+    static_xml = '<mujoco><worldbody><geom type="plane" size="1 1 0.05"/><body name="stat_box" pos="0 0 0.05"><geom type="box" size="0.05 0.05 0.05"/></body></worldbody></mujoco>'
+    ver_disallow = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_mujoco_xml",
+                "arguments": {"xml": static_xml, "allow_static": False, "render": False},
+            },
+        }
+    )
+    ver_allow = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_mujoco_xml",
+                "arguments": {"xml": static_xml, "allow_static": True, "render": False},
+            },
+        }
+    )
+    ver_req_missing = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_mujoco_xml",
+                "arguments": {
+                    "xml": settled_data["xml"],
+                    "required_dynamic": ["apple", "missing_cup"],
+                    "render": False,
+                },
+            },
+        }
+    )
+    d_disallow = json.loads(ver_disallow["result"]["content"][0]["text"])
+    d_allow = json.loads(ver_allow["result"]["content"][0]["text"])
+    d_req = json.loads(ver_req_missing["result"]["content"][0]["text"])
+    assert d_disallow["settled_stable"] is False
+    assert d_allow["settled_stable"] is True and d_allow["training_eligible"] is False
+    assert d_req["settled_stable"] is False and any(
+        r.startswith("missing_free_body") for r in d_req["failure_reasons"]
+    )
+
+    glb_out = tmp_path / "exported.glb"
+    glb_reply = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "tools/call",
+            "params": {
+                "name": "export_scene_glb",
+                "arguments": {"xml": settled_data["xml"], "output_path": str(glb_out)},
+            },
+        }
+    )
+    glb_data = json.loads(glb_reply["result"]["content"][0]["text"])
+    assert glb_out.is_file() and glb_out.read_bytes()[:4] == b"glTF"
+    assert glb_data["nodes"] >= 2
+
+    photo_path = tmp_path / "photo.png"
+    photo_path.write_bytes(encode_rgb_png(16, 12, bytes([180, 140, 100] * (16 * 12))))
+    photo_dir = tmp_path / "mcp_photo_out"
+    photo_layout = {
+        "items": [
+            {"asset_id": "kd_plate_01", "name": "plate", "support": "floor"},
+            {
+                "asset_id": "shape:ellipsoid:0.06x0.05x0.04",
+                "name": "fruit",
+                "support": "plate",
+                "relation": "inside",
+            },
+        ],
+        "camera": {"anchor": "plate", "bbox_norm": [0.25, 0.2, 0.75, 0.8]},
+    }
+    photo_reply = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 26,
+            "method": "tools/call",
+            "params": {
+                "name": "assemble_photo_scene",
+                "arguments": {
+                    "image_path": str(photo_path),
+                    "layout": photo_layout,
+                    "output_dir": str(photo_dir),
+                    "render": False,
+                },
+            },
+        }
+    )
+    photo_res = json.loads(photo_reply["result"]["content"][0]["text"])
+    assert photo_res["quality"]["settled_stable"] is True
+    assert (photo_dir / "scene.glb").is_file()
+
+
+def test_cli_assemble_photo_headless_success_and_static_failure(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scene_factory.core import verifier as verifier_mod
+    from scene_factory.core.image_ops import encode_rgb_png
+
+    require_mujoco()
+    image_path = tmp_path / "input.png"
+    image_path.write_bytes(encode_rgb_png(16, 12, bytes([175, 135, 95] * (16 * 12))))
+
+    valid_layout = {
+        "items": [
+            {"asset_id": "kd_plate_01", "name": "plate", "support": "floor"},
+            {
+                "asset_id": "shape:ellipsoid:0.06x0.05x0.04",
+                "name": "fruit",
+                "support": "plate",
+                "relation": "inside",
+                "material_crop": [0.1, 0.1, 0.5, 0.5],
+            },
+        ],
+        "camera": {"anchor": "plate", "bbox_norm": [0.25, 0.2, 0.75, 0.8]},
+    }
+    valid_layout_path = tmp_path / "valid_layout.json"
+    valid_layout_path.write_text(json.dumps(valid_layout), encoding="utf-8")
+
+    # 1. Explicit --no-render succeeds with exit code 0
+    out_no_render = tmp_path / "out_no_render"
+    rc_ok = cli_main(
+        [
+            "assemble-photo",
+            "--image",
+            str(image_path),
+            "--layout",
+            str(valid_layout_path),
+            "--no-render",
+            "--output",
+            str(out_no_render),
+        ]
+    )
+    rep_ok = json.loads(capsys.readouterr().out)
+    assert rc_ok == 0
+    assert rep_ok["settled_stable"] is True
+    assert rep_ok["renders"] == []
+    assert (out_no_render / "scene.glb").is_file()
+
+    # 2. Headless environment without OpenGL (e.g. MUJOCO_GL=disable) also exits 0 cleanly
+    mujoco = require_mujoco()
+    monkeypatch.setattr(mujoco.gl_context, "GLContext", None, raising=False)
+    verifier_mod._GL_PROBE_CACHE.clear()
+    out_headless = tmp_path / "out_headless_gl"
+    rc_headless = cli_main(
+        [
+            "assemble-photo",
+            "--image",
+            str(image_path),
+            "--layout",
+            str(valid_layout_path),
+            "--output",
+            str(out_headless),
+        ]
+    )
+    rep_headless = json.loads(capsys.readouterr().out)
+    assert rc_headless == 0
+    assert rep_headless["render_error"] is not None
+    verifier_mod._GL_PROBE_CACHE.clear()
+
+    # 3. Static-only layout violates physics contract and exits 2
+    static_layout = {
+        "items": [
+            {"asset_id": "kd_plate_01", "name": "plate", "support": "floor", "dynamic": False},
+        ],
+        "camera": {"anchor": "plate", "bbox_norm": [0.25, 0.2, 0.75, 0.8]},
+    }
+    static_layout_path = tmp_path / "static_layout.json"
+    static_layout_path.write_text(json.dumps(static_layout), encoding="utf-8")
+    out_static = tmp_path / "out_static_fail"
+    rc_fail = cli_main(
+        [
+            "assemble-photo",
+            "--image",
+            str(image_path),
+            "--layout",
+            str(static_layout_path),
+            "--no-render",
+            "--output",
+            str(out_static),
+        ]
+    )
+    rep_fail = json.loads(capsys.readouterr().out)
+    assert rc_fail == 2
+    assert rep_fail["settled_stable"] is False

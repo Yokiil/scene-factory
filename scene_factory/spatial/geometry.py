@@ -809,19 +809,12 @@ def _camera_frame(
     return (0.0, -2.6, 1.4), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)
 
 
-_MJ_IMPORT_OK: bool | None = None
-
-
 def _mujoco_pair_distances(xml: str) -> dict[tuple[str, str], float] | None:
-    global _MJ_IMPORT_OK
-    if _MJ_IMPORT_OK is False:
+    from ..core.verifier import is_mujoco_available
+
+    if not is_mujoco_available():
         return None
-    try:
-        mujoco = importlib.import_module("mujoco")
-        _MJ_IMPORT_OK = True
-    except Exception:
-        _MJ_IMPORT_OK = False
-        return None
+    mujoco = importlib.import_module("mujoco")
     try:
         model = mujoco.MjModel.from_xml_string(xml)
         data = mujoco.MjData(model)

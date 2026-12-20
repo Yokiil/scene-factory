@@ -16,9 +16,11 @@ at revision `29be64fdd95b4881f244152ad653058e0a48c28f`.
 | `plate_001` | YCB 029_plate | CC BY 4.0 | [ai-habitat/ycb](https://huggingface.co/datasets/ai-habitat/ycb) | `0de7960c542811ab9a03dc9dee65b7cfc5359a0b38496e38266bd85db9907d68` |
 | `mug_001` | YCB 025_mug | CC BY 4.0 | [ai-habitat/ycb](https://huggingface.co/datasets/ai-habitat/ycb) | `01953e16a8039c14d9009084f7d17ec4660b97992735d357d4b46bb469717fe7` |
 
-The manifests also record the visual and collision file hashes, original
-dataset paths, retrieval metadata, and license source URL. See the individual
-`SOURCE.json` files for those complete records.
+The manifests (`data/assets/source/<asset_id>/SOURCE.json` for `bowl_001`,
+`knife_001`, `plate_001`, and `mug_001`) also record the visual, convex-decomposition
+collision, and portable `geometry.json` file hashes, original dataset paths,
+retrieval metadata, and license source URL. See the individual `SOURCE.json`
+files for those complete records.
 
 The upstream license terms continue to apply to the asset files. Before any
 redistribution outside this repository, review the current upstream terms and
@@ -28,8 +30,9 @@ preserve the CC BY 4.0 attribution requirements.
 
 The `high_detail_cc0_v1` pack adds 1K PBR visual meshes for the large scene
 anchors that previously rendered as boxes. The upstream glTF files were
-converted to self-contained GLB files with glTF-Transform 4.5.0; physics and
-collision continue to use SceneFactory's deterministic proxy definitions.
+converted to self-contained GLB files with glTF-Transform 4.5.0 and pre-baked
+into portable `geometry.json` visual and collision parts via SceneFactory's
+deterministic GLB pipeline (`scene_factory/core/glb.py`).
 
 | Scene asset | Poly Haven model | License | Packaged GLB hash |
 | --- | --- | --- | --- |
@@ -50,8 +53,9 @@ manifests preserve source URLs, packaged hashes, and conversion details.
 
 The `kitchen_cc0_v2` pack adds appliance, cookware, food and utensil meshes to
 the after-cooking kitchen recipe. They are self-contained 1K GLB conversions;
-their visual transforms preserve aspect ratio in the viewer, while physics
-continues to use registered primitive collision proxies.
+their visual transforms preserve aspect ratio in the viewer, and portable
+`geometry.json` files provide visual meshes plus convex/voxel/concave-vessel
+collision parts.
 
 The project also includes its own procedural household meshes under the existing
 project MIT license: `snack_bag_red`, `remote_black`, `tissue_white`, `cushion_green`,
@@ -61,10 +65,10 @@ The original kitchen/dining USD and GLB pack also uses the project MIT license:
 `kd_table_01`, `kd_counter_01`, `kd_island_01`, `kd_cabinet_01`, `kd_shelf_01`,
 `kd_chair_01`, `kd_mug_01`, `kd_bowl_01`, `kd_plate_01`, `kd_bottle_01`, `kd_box_01`.
 These meshes, separate convex collision parts and portable geometry descriptions
-are reproduced by `tools/build_kitchen_dining_assets.py`. They contain no
+are reproduced by `archive/v1/tools/build_kitchen_dining_assets.py`. They contain no
 third-party geometry. Source manifests and QA reports record the exact hashes.
-`tools/create_household_visuals.py` reproduces the GLBs with Blender; each
-`SOURCE.json` records its origin and hashes. Collision geometry remains primitive.
+`archive/v1/tools/create_household_visuals.py` reproduces the GLBs with Blender; each
+`SOURCE.json` records its origin and `geometry.json` hashes.
 
 | Scene asset | Poly Haven model | License | Packaged GLB hash |
 | --- | --- | --- | --- |
@@ -81,8 +85,10 @@ third-party geometry. Source manifests and QA reports record the exact hashes.
 `dessert_tiered_stand_01`, `dessert_strawberry_square_01`,
 `dessert_cream_cupcake_01` and `dessert_pink_mini_cake_01` are original procedural
 SceneFactory geometry under the project MIT license. They contain no imported
-third-party geometry. The source is [tools/build_dessert_display.py](tools/build_dessert_display.py),
-with geometry/export helpers in [tools/build_kitchen_dining_assets.py](tools/build_kitchen_dining_assets.py).
+third-party geometry. The archived generator source is
+[archive/v1/tools/build_dessert_display.py](archive/v1/tools/build_dessert_display.py),
+with geometry/export helpers in
+[archive/v1/tools/build_kitchen_dining_assets.py](archive/v1/tools/build_kitchen_dining_assets.py).
 Each `data/assets/source/<asset_id>/SOURCE.json` records a repository-relative
 source location, the content SHA-256 of both source files, and hashes of the
 packaged GLB, geometry description, USD and collision USD. The source revision

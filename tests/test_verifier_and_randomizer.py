@@ -228,3 +228,71 @@ def test_randomize_xml_crowded_12_items_gibbs_and_eccentric_offset() -> None:
         inside, _ = geom_contains_xy(side_og, cup_c[0], cup_c[1], pad_m=0.001)
         assert inside is True
 
+
+def test_mujoco_version_guard_and_unified_spatial_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+    from scene_factory.core import verifier as verifier_mod
+    from scene_factory.spatial import analyze_xml_spatial
+
+    sample_xml = """<mujoco><worldbody>
+      <geom type="plane" pos="0 0 0" size="2 2 0.05"/>
+      <body name="b1" pos="0 0 0.05"><freejoint/><geom type="box" size="0.04 0.04 0.05"/></body>
+      <body name="b2" pos="0.2 0 0.05"><freejoint/><geom type="box" size="0.04 0.04 0.05"/></body>
+    </worldbody></mujoco>"""
+
+    assert verifier_mod._mujoco_version_tuple("3.3.7") == (3, 3)
+    assert verifier_mod._mujoco_version_tuple("3.3.0rc1") == (3, 3)
+    assert verifier_mod._mujoco_version_tuple("3.2.7") == (3, 2)
+    assert verifier_mod._mujoco_version_tuple("invalid") is None
+
+    # 1) Old mujoco (<3.3) is rejected cleanly by is_mujoco_available() and skipped by spatial crosscheck
+    old_mj = types.SimpleNamespace(__version__="3.2.7")
+    real_import = verifier_mod.importlib.import_module
+    mj_calls = 0
+
+    def _fake_old_import(name: str, package: str | None = None):
+        nonlocal mj_calls
+        if name == "mujoco":
+            mj_calls += 1
+            return old_mj
+        if name == "numpy":
+            return types.SimpleNamespace()
+        return real_import(name, package)
+
+    monkeypatch.setattr(verifier_mod, "_MUJOCO_AVAILABLE_CACHE", None)
+    monkeypatch.setattr(verifier_mod, "_MUJOCO_IMPORT_ERROR", "")
+    monkeypatch.setattr(verifier_mod.importlib, "import_module", _fake_old_import)
+
+    assert verifier_mod.is_mujoco_available() is False
+    assert "mujoco>=3.3" in verifier_mod._MUJOCO_IMPORT_ERROR
+    assert "3.2.7" in verifier_mod._MUJOCO_IMPORT_ERROR
+    assert mj_calls == 1
+
+    rep = verify_mujoco_xml(sample_xml, render=False)
+    assert rep.compiled is False
+    assert rep.error and "mujoco>=3.3" in rep.error
+
+    sp = analyze_xml_spatial(sample_xml, crosscheck_mujoco=True)
+    assert sp.mujoco_crosschecked is False
+    # Cached False must prevent any secondary mujoco import attempts in spatial/geometry.py
+    assert mj_calls == 1
+
+    # 2) Native DLL load error (e.g. WinError 1114) probes only once across both verifier & spatial
+    dll_calls = 0
+
+    def _fake_dll_crash(name: str, package: str | None = None):
+        nonlocal dll_calls
+        if name == "mujoco":
+            dll_calls += 1
+            raise OSError("WinError 1114: DLL initialization routine failed")
+        return real_import(name, package)
+
+    monkeypatch.setattr(verifier_mod, "_MUJOCO_AVAILABLE_CACHE", None)
+    monkeypatch.setattr(verifier_mod, "_MUJOCO_IMPORT_ERROR", "")
+    monkeypatch.setattr(verifier_mod.importlib, "import_module", _fake_dll_crash)
+
+    assert verifier_mod.is_mujoco_available() is False
+    assert dll_calls == 1
+    analyze_xml_spatial(sample_xml, crosscheck_mujoco=True)
+    assert dll_calls == 1
+

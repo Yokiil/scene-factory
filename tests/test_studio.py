@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import struct
 import threading
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+import pytest
 
 from scene_factory.studio.server import StudioBackend, create_studio_server, extract_render_geoms
 
@@ -100,9 +105,13 @@ def test_studio_http_server_routes(tmp_path: Path) -> None:
         geoms = extract_render_geoms(demo["xml"])
         assert len(geoms["bodies"]) == 5
 
-        toggled = _post_json(f"{base}/api/cordis/toggle", {"name": "xml_spatial_hint", "enabled": True})
+        toggled = _post_json(
+            f"{base}/api/cordis/toggle", {"name": "xml_spatial_hint", "enabled": True}
+        )
         assert toggled["ok"] is True
-        assert any(p["name"] == "xml_spatial_hint" and p["enabled"] for p in toggled["cordis_plugins"])
+        assert any(
+            p["name"] == "xml_spatial_hint" and p["enabled"] for p in toggled["cordis_plugins"]
+        )
     finally:
         server.shutdown()
         server.server_close()
@@ -154,3 +163,98 @@ def test_studio_isolated_cordis_snapshot_and_app_js_html_escaping(tmp_path: Path
     assert "${bodyHtml ? escapeHtml(bodyHtml)" in app_js
     assert "${escapeHtml(b.name)}" in app_js
 
+
+def test_studio_sft_gate_export_glb_and_renders_traversal_guard(tmp_path: Path) -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "scene_factory" / "studio" / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+
+    # Verify frontend SFT eligibility gate, GLB export wiring, badges, and new tool trace summaries
+    assert "verification.training_eligible === true && verification.score >= 0.8" in app_js
+    assert "/api/export-glb" in app_js
+    assert "/api/export-sft" in app_js
+    assert "parsed.inserted_count != null" in app_js
+    assert "Array.isArray(parsed.affected)" in app_js
+    assert "parsed.settled_count != null" in app_js
+    assert "inspect_image_crop(" in app_js
+    assert 'id="btn-export-glb"' in index_html
+    assert 'id="opt-allow-static"' in index_html
+    assert 'id="trace-eligibility"' in index_html
+
+    backend = StudioBackend(work_dir=tmp_path)
+    (backend.render_dir / "ok.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "secret.txt").write_text("top-secret", encoding="utf-8")
+
+    server = create_studio_server("127.0.0.1", 0, backend=backend)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # 1. Valid render is served, while /renders/ path traversal is blocked with HTTP 403
+        with urlopen(f"{base}/renders/ok.png", timeout=10) as resp:
+            assert resp.status == 200
+        for bad_rel in ("../secret.txt", "%2e%2e/secret.txt", "..%2f..%2fpyproject.toml"):
+            with pytest.raises(HTTPError) as exc_info:
+                urlopen(f"{base}/renders/{bad_rel}", timeout=10)
+            assert exc_info.value.code == 403
+
+        # 2. SFT export gate blocks static / low-score / unverified traces with HTTP 400
+        ineligible_trace = {
+            "schema_version": "scene_factory.agent_trace.v2",
+            "trace_id": "bad_static_trace",
+            "model": "mock",
+            "verifier_score": 1.0,
+            "final_xml_sha256": "abc",
+            "cordis_plugins": [],
+            "messages": [{"role": "user", "content": "static scene"}],
+            "verification": {
+                "physics_review_version": 2,
+                "compiled": True,
+                "settled_stable": True,
+                "training_eligible": False,
+                "xml_sha256": "abc",
+                "score": 1.0,
+                "free_body_count": 0,
+                "settle_steps": 150,
+            },
+        }
+        with pytest.raises(HTTPError) as sft_err:
+            _post_json(f"{base}/api/export-sft", {"trace": ineligible_trace})
+        assert sft_err.value.code == 400
+
+        has_mujoco = bool(backend.status()["mujoco_available"])
+        if has_mujoco:
+            # Valid dynamic demo trace passes SFT export gate
+            demo = _get_json(f"{base}/api/preset/kitchen_high_fidelity")
+            assert demo["verification"]["training_eligible"] is True
+            sft_ok = _post_json(f"{base}/api/export-sft", {"trace": demo["trace"]})
+            assert sft_ok["ok"] is True
+            assert sft_ok["record"]["reward"] >= 0.8
+            assert sft_ok["jsonl"].endswith("\n")
+
+            # allow_static=True marks static scene settled_stable=True but training_eligible=False
+            static_xml = '<mujoco><worldbody><geom type="plane" size="2 2 0.05"/><body name="pedestal" pos="0 0 0.2"><geom type="box" size="0.2 0.2 0.2"/></body></worldbody></mujoco>'
+            an_strict = _post_json(
+                f"{base}/api/analyze",
+                {"xml": static_xml, "allow_static": False, "render": False},
+            )
+            an_static = _post_json(
+                f"{base}/api/analyze",
+                {"xml": static_xml, "allow_static": True, "render": False},
+            )
+            assert an_strict["verification"]["settled_stable"] is False
+            assert an_static["verification"]["settled_stable"] is True
+            assert an_static["verification"]["training_eligible"] is False
+            assert an_static["verification"]["allow_static"] is True
+
+            # /api/export-glb exports valid binary glTF 2.0
+            glb_res = _post_json(f"{base}/api/export-glb", {"xml": demo["xml"]})
+            assert glb_res["ok"] is True
+            raw_glb = base64.b64decode(glb_res["glb_base64"])
+            magic, version, total_len = struct.unpack_from("<4sII", raw_glb, 0)
+            assert magic == b"glTF" and version == 2 and total_len == len(raw_glb)
+            assert glb_res["summary"]["nodes"] >= 5
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -121,10 +121,18 @@ function renderTelemetry() {
   const flts = a ? a.floating_bodies.length : 0;
   const compiled = v ? v.compiled : true;
   const score = v ? Number(v.score).toFixed(2) : "—";
+  const allowStatic = Boolean((v && v.allow_static) || ($("#opt-allow-static") && $("#opt-allow-static").checked));
 
   $("#tel-compile").textContent = compiled ? "Compiled" : "Compile Error";
   $("#tel-collision").textContent = cols > 0 ? `${cols} Collision${cols > 1 ? "s" : ""}` : flts > 0 ? `${flts} Floating` : "0 Collisions";
   $("#tel-score").textContent = `Score ${score}`;
+  const eligEl = $("#tel-eligibility");
+  if (eligEl) {
+    if (!v) eligEl.textContent = "SFT —";
+    else if (v.training_eligible === true && Number(v.score) >= 0.8) eligEl.textContent = "SFT Ready";
+    else if (allowStatic || (v.settled_stable && Number(v.free_body_count || 0) === 0)) eligEl.textContent = "Static Only";
+    else eligEl.textContent = "Not SFT";
+  }
 
   if (!compiled || cols > 0) pill.dataset.state = "danger";
   else if (flts > 0 || (v && !v.settled_stable)) pill.dataset.state = "warn";
@@ -263,11 +271,17 @@ function renderMuJoCoRenders() {
   const metricsEl = $("#renders-metrics");
   const gridEl = $("#renders-grid");
   if (!v) return;
+  const sftStatus =
+    v.training_eligible === true && Number(v.score) >= 0.8
+      ? "SFT Eligible"
+      : v.allow_static || (v.settled_stable && Number(v.free_body_count || 0) === 0)
+        ? "Static Only"
+        : "Ineligible";
   metricsEl.innerHTML = `
     <div class="metric-box"><small>SETTLE STEPS</small><strong>${v.settle_steps} (${v.sim_time_s}s)</strong></div>
     <div class="metric-box"><small>MAX PENETRATION</small><strong>${(v.final_max_penetration_m * 1000).toFixed(2)} mm</strong></div>
     <div class="metric-box"><small>MAX DISPLACEMENT</small><strong>${(v.max_displacement_m * 1000).toFixed(2)} mm</strong></div>
-    <div class="metric-box"><small>VERIFIER SCORE</small><strong>${Number(v.score).toFixed(2)}</strong></div>
+    <div class="metric-box"><small>VERIFIER · TRAINING</small><strong>${Number(v.score).toFixed(2)} · ${sftStatus}</strong></div>
   `;
   gridEl.innerHTML = "";
   const renders = v.renders || [];
@@ -286,17 +300,51 @@ function renderMuJoCoRenders() {
   }
 }
 
+function isSftExportEligible(trace, liveVerification) {
+  if (!trace) return false;
+  const traceVer = trace.verification;
+  const verification = liveVerification || traceVer;
+  if (!verification || verification.training_eligible !== true || !(verification.score >= 0.8)) {
+    return false;
+  }
+  if (traceVer && (traceVer.training_eligible !== true || !(Number(trace.verifier_score ?? traceVer.score) >= 0.8))) {
+    return false;
+  }
+  return true;
+}
+
 function renderTraceTab() {
   const t = state.trace;
   const btnExport = $("#btn-export-sft");
+  const eligBadge = $("#trace-eligibility");
   const listEl = $("#trace-timeline");
   if (!t) {
     $("#trace-meta").textContent = "无活跃 Trace";
     btnExport.disabled = true;
+    btnExport.classList.remove("is-blocked");
+    if (eligBadge) {
+      eligBadge.className = "micro-pill muted";
+      eligBadge.textContent = "No Trace";
+    }
     listEl.innerHTML = `<div class="empty-note">当前场景未附带多轮 Trace。点击底部「运行离线自纠 Demo」或接入 VLM 生成即可查看完整可训练轨迹。</div>`;
     return;
   }
+  const eligible = isSftExportEligible(t, state.verification);
+  const ver = state.verification || t.verification;
   btnExport.disabled = false;
+  btnExport.classList.toggle("is-blocked", !eligible);
+  if (eligBadge) {
+    if (eligible) {
+      eligBadge.className = "micro-pill ok";
+      eligBadge.textContent = "SFT Eligible";
+    } else if (ver && (ver.allow_static || Number(ver.free_body_count || 0) === 0)) {
+      eligBadge.className = "micro-pill warn";
+      eligBadge.textContent = "Static Only";
+    } else {
+      eligBadge.className = "micro-pill danger";
+      eligBadge.textContent = "Not SFT";
+    }
+  }
   $("#trace-meta").textContent = `${t.model} · ${t.turns} turns · reward ${Number(t.verifier_score).toFixed(2)}`;
   listEl.innerHTML = "";
 
@@ -314,9 +362,18 @@ function renderTraceTab() {
           const parsed = JSON.parse(msg.content);
           if (parsed.verification) {
             const vr = parsed.verification;
-            bodyHtml = `MuJoCo verify → compiled=${vr.compiled}, stable=${vr.settled_stable}, max_disp=${(vr.max_displacement_m * 1000).toFixed(1)}mm, pen=${(vr.initial_max_penetration_m * 1000).toFixed(1)}mm, score=${vr.score}`;
+            bodyHtml = `MuJoCo verify → compiled=${vr.compiled}, stable=${vr.settled_stable}, eligible=${Boolean(vr.training_eligible)}, max_disp=${(vr.max_displacement_m * 1000).toFixed(1)}mm, pen=${(vr.initial_max_penetration_m * 1000).toFixed(1)}mm, score=${vr.score}`;
+          } else if (parsed.inserted_count != null) {
+            const settledSuffix = parsed.settle_report ? ` · settled=${parsed.settle_report.settled_count}` : "";
+            bodyHtml = `insert_asset(batch ×${parsed.inserted_count}) · bodies=${parsed.body_count}${settledSuffix}`;
           } else if (parsed.inserted) {
             bodyHtml = `insert_asset(${parsed.inserted}) · detailed_mesh=${parsed.detailed_mesh} · cache_hit=${parsed.fragment_cache_hit}`;
+          } else if (Array.isArray(parsed.affected)) {
+            bodyHtml = `edit_object → affected=[${parsed.affected.join(", ")}]`;
+          } else if (parsed.settled_count != null) {
+            bodyHtml = `settle_scene → settled=${parsed.settled_count}, steps=${parsed.steps_run}, max_disp=${(Number(parsed.max_displacement_m || 0) * 1000).toFixed(1)}mm`;
+          } else if (parsed.crop_px && Array.isArray(parsed.bbox_norm)) {
+            bodyHtml = `inspect_image_crop(${parsed.label || "roi"}) · bbox=[${parsed.bbox_norm.map((v) => Number(v).toFixed(2)).join(", ")}] · size=${(parsed.output_size || []).join("×")}`;
           } else if (parsed.assets) {
             bodyHtml = `search_assets → ${parsed.count} matches (${parsed.assets.slice(0, 5).map((a) => a.asset_id).join(", ")})`;
           } else {
@@ -378,7 +435,13 @@ function renderVariantsTab() {
         $("#command-status").textContent = `Loading seed ${v.seed}…`;
         const res = await api("/api/analyze", {
           method: "POST",
-          body: JSON.stringify({ xml: v.xml, title: `Variant · seed ${v.seed}`, settle_steps: 80, render: true }),
+          body: JSON.stringify({
+            xml: v.xml,
+            title: `Variant · seed ${v.seed}`,
+            allow_static: Boolean($("#opt-allow-static") && $("#opt-allow-static").checked),
+            settle_steps: 150,
+            render: true,
+          }),
         });
         applyScenePayload(res, { preserveVariants: true, preserveTrace: true });
         $("#command-status").textContent = `Variant seed ${v.seed} loaded`;
@@ -507,6 +570,7 @@ async function runGeneration({ demoMode = false } = {}) {
         images: state.refImages,
         randomize_count: Number($("#opt-random").value),
         no_plugins: $("#opt-no-plugins").checked,
+        allow_static: Boolean($("#opt-allow-static") && $("#opt-allow-static").checked),
         demo_mode: demoMode,
       }),
     });
@@ -533,7 +597,13 @@ $("#btn-recheck-xml").addEventListener("click", async () => {
     $("#command-status").textContent = "Verifying XML…";
     const res = await api("/api/analyze", {
       method: "POST",
-      body: JSON.stringify({ xml, title: `${state.title} (edited)`, settle_steps: 120, render: true }),
+      body: JSON.stringify({
+        xml,
+        title: `${state.title} (edited)`,
+        allow_static: Boolean($("#opt-allow-static") && $("#opt-allow-static").checked),
+        settle_steps: 150,
+        render: true,
+      }),
     });
     applyScenePayload(res, { preserveVariants: true, preserveTrace: true });
     showToast("XML 空间碰撞与 MuJoCo 校验完成");
@@ -541,6 +611,11 @@ $("#btn-recheck-xml").addEventListener("click", async () => {
   } catch (err) {
     showToast(err.message);
   }
+});
+
+$("#opt-allow-static")?.addEventListener("change", () => {
+  renderTelemetry();
+  renderTraceTab();
 });
 
 $("#btn-copy-xml").addEventListener("click", async () => {
@@ -561,22 +636,68 @@ $("#btn-export-xml").addEventListener("click", () => {
   URL.revokeObjectURL(a.href);
 });
 
-$("#btn-export-sft").addEventListener("click", () => {
+$("#btn-export-glb").addEventListener("click", async () => {
+  if (!state.xml || !state.xml.trim()) {
+    showToast("当前无场景 XML 可导出");
+    return;
+  }
+  const btn = $("#btn-export-glb");
+  btn.disabled = true;
+  try {
+    $("#command-status").textContent = "Exporting GLB…";
+    const res = await api("/api/export-glb", {
+      method: "POST",
+      body: JSON.stringify({ xml: state.xml }),
+    });
+    const bin = atob(res.glb_base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: "model/gltf-binary" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = res.filename || "scene.glb";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    $("#command-status").textContent = "GLB exported";
+    showToast(`已导出 scene.glb（${res.summary.nodes} nodes）`);
+  } catch (err) {
+    $("#command-status").textContent = "GLB export failed";
+    showToast(`GLB 导出失败: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#btn-export-sft").addEventListener("click", async () => {
   if (!state.trace) return;
-  const line = JSON.stringify({
-    trace_id: state.trace.trace_id,
-    model: state.trace.model,
-    reward: state.trace.verifier_score,
-    cordis_plugin_names: (state.trace.cordis_plugins || []).map((p) => p.name),
-    messages: state.trace.messages,
-    final_xml_sha256: state.trace.final_xml_sha256,
-  });
-  const blob = new Blob([line + "\n"], { type: "application/jsonl" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `trace_${(state.trace.trace_id || "run").slice(0, 8)}.jsonl`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  const verification = state.verification || state.trace.verification;
+  if (!(verification && verification.training_eligible === true && verification.score >= 0.8) || !isSftExportEligible(state.trace, state.verification)) {
+    const reason = !verification
+      ? "缺少物理校验报告"
+      : verification.allow_static || Number(verification.free_body_count || 0) === 0
+        ? "纯静态装饰场景（Static Only）禁止导出为 SFT 训练轨迹"
+        : `未满足 SFT 准入门禁（training_eligible=${Boolean(verification.training_eligible)}, score=${Number(verification.score ?? 0).toFixed(2)} < 0.80）`;
+    $("#command-status").textContent = "SFT export blocked";
+    showToast(`已阻止导出 SFT：${reason}`);
+    return;
+  }
+  try {
+    const res = await api("/api/export-sft", {
+      method: "POST",
+      body: JSON.stringify({ trace: state.trace, min_score: 0.8 }),
+    });
+    const blob = new Blob([res.jsonl], { type: "application/jsonl" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `trace_${(state.trace.trace_id || "run").slice(0, 8)}.jsonl`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    $("#command-status").textContent = "SFT exported";
+    showToast("已导出验证通过的 SFT 训练轨迹");
+  } catch (err) {
+    $("#command-status").textContent = "SFT export blocked";
+    showToast(`已阻止导出 SFT：${err.message}`);
+  }
 });
 
 $("#btn-run-randomize").addEventListener("click", async () => {

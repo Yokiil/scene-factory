@@ -1,10 +1,10 @@
 """Optional Cordis plugin: zero-render analytical XML collision, floating & S-Space hint.
 
 Runs purely on the MuJoCo XML geometry tree (no renderer, no physics engine)
-after `write_xml` / `edit_xml` / `insert_asset` to surface interpenetration or
-floating bodies, and enriches `verify_xml` reports with camera-frame S-Space
-(left-to-right / front-to-back) ordering for cross-modal visual self-checking.
-Toggle via `config/cordis.toml` (`enabled = true/false`).
+after `write_xml` / `edit_xml` / `insert_asset` / `edit_object` / `settle_scene` /
+`configure_camera` to surface interpenetration or floating bodies, and enriches
+camera/verification outputs with camera-frame S-Space (left-to-right / front-to-back)
+ordering for cross-modal visual self-checking. Toggle via `config/cordis.toml`.
 """
 
 from __future__ import annotations
@@ -13,6 +13,17 @@ from typing import Any
 
 from ...spatial.geometry import BodyGeometry, analyze_xml_spatial
 from ..kernel import PluginScope
+
+_MONITORED_TOOLS = frozenset(
+    {
+        "write_xml",
+        "edit_xml",
+        "insert_asset",
+        "edit_object",
+        "settle_scene",
+        "configure_camera",
+    }
+)
 
 
 def _root_ancestor(name: str, bodies: dict[str, BodyGeometry]) -> str:
@@ -54,7 +65,7 @@ def plugin(scope: PluginScope, config: dict[str, Any]) -> None:
         result: dict[str, Any],
         state: dict[str, Any],
     ) -> dict[str, Any] | None:
-        if tool_name not in {"write_xml", "edit_xml", "insert_asset"} or not result.get("ok"):
+        if tool_name not in _MONITORED_TOOLS or not result.get("ok"):
             return None
         xml = str(state.get("xml") or arguments.get("xml", ""))
         if not xml.strip():
@@ -86,7 +97,10 @@ def plugin(scope: PluginScope, config: dict[str, Any]) -> None:
                 f"analytical floating: {flt['body']} (clearance={flt['clearance_m']:.4f}m above {flt['supporter']})"
             )
 
-        if not notes and not (include_sspace_order and state.get("has_images")):
+        want_sspace = include_sspace_order and (
+            bool(state.get("has_images")) or tool_name == "configure_camera"
+        )
+        if not notes and not want_sspace:
             return None
 
         updated = dict(result)
@@ -94,7 +108,7 @@ def plugin(scope: PluginScope, config: dict[str, Any]) -> None:
             existing = list(updated.get("advisory_hints", []))
             existing.extend(f"[xml_spatial_hint] {note}" for note in notes)
             updated["advisory_hints"] = existing
-        if include_sspace_order and state.get("has_images"):
+        if want_sspace:
             updated["camera_sspace_order"] = _sspace_ordering_summary(analysis)
         return updated
 

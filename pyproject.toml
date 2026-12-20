@@ -68,6 +68,7 @@ packages = [
 "share/scene-factory/data/assets/source/kitchen_island_basic" = ["data/assets/source/kitchen_island_basic/geometry.json", "data/assets/source/kitchen_island_basic/SOURCE.json"]
 "share/scene-factory/data/assets/source/knife_001" = ["data/assets/source/knife_001/geometry.json", "data/assets/source/knife_001/SOURCE.json"]
 "share/scene-factory/data/assets/source/microwave_basic" = ["data/assets/source/microwave_basic/geometry.json", "data/assets/source/microwave_basic/SOURCE.json"]
+"share/scene-factory/data/assets/source/mug_001" = ["data/assets/source/mug_001/geometry.json", "data/assets/source/mug_001/SOURCE.json"]
 "share/scene-factory/data/assets/source/mug_blue" = ["data/assets/source/mug_blue/geometry.json", "data/assets/source/mug_blue/SOURCE.json"]
 "share/scene-factory/data/assets/source/mug_cream" = ["data/assets/source/mug_cream/geometry.json", "data/assets/source/mug_cream/SOURCE.json"]
 "share/scene-factory/data/assets/source/plate_001" = ["data/assets/source/plate_001/geometry.json", "data/assets/source/plate_001/SOURCE.json"]

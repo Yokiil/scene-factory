@@ -8,7 +8,7 @@
     "license": "CC BY 4.0",
     "sha256": "01953e16a8039c14d9009084f7d17ec4660b97992735d357d4b46bb469717fe7",
     "collision_sha256": "8ed1745c47c2e44a8b4f8132b16ccb62a8fcbef31574444d4e71e3c6f9f36c10",
-    "manifest": "source/ycb_025_mug/SOURCE.json"
+    "manifest": "source/mug_001/SOURCE.json"
   },
   "geometry": {
     "usd_load": "passed",
@@ -52,7 +52,11 @@
     "drop_height_m": 1.0,
     "steps": 360,
     "completed_steps": 362,
-    "final_position_m": [-0.0432278141, 0.0043240134, 0.0529990271],
+    "final_position_m": [
+      -0.0432278141,
+      0.0043240134,
+      0.0529990271
+    ],
     "final_velocity": "not_reported_by_validator",
     "final_linear_velocity": "not_reported",
     "final_angular_velocity": "not_reported",
@@ -62,9 +66,18 @@
   },
   "validation_profile": "drop",
   "collision_profile": "concave_container_l1",
-  "validated_use_cases": ["drop", "grasp", "桌面接触"],
-  "unsupported_use_cases": ["containment", "fluid_simulation"],
-  "geometry_summary": {"material_sanitized": "passed"},
+  "validated_use_cases": [
+    "drop",
+    "grasp",
+    "桌面接触"
+  ],
+  "unsupported_use_cases": [
+    "containment",
+    "fluid_simulation"
+  ],
+  "geometry_summary": {
+    "material_sanitized": "passed"
+  },
   "result": "passed",
   "valid": true
 }

@@ -206,12 +206,7 @@ def extract_render_geoms(xml: str) -> dict[str, Any]:
             _walk(child, bname, wpos, wrot, body_class, depth + 1, counter)
 
     _walk(world, None, (0.0, 0.0, 0.0), _EYE, "main", 0, [0])
-    referenced_meshes = {
-        g["mesh"]
-        for b in bodies_out
-        for g in b.get("geoms", [])
-        if g.get("mesh")
-    }
+    referenced_meshes = {g["mesh"] for b in bodies_out for g in b.get("geoms", []) if g.get("mesh")}
     visible_meshes = {k: v for k, v in meshes.items() if k in referenced_meshes}
     return {"bodies": bodies_out, "meshes": visible_meshes}
 
@@ -226,7 +221,9 @@ class _DemoSelfCorrectingVLM:
         self.prompt = prompt
         self.calls = 0
 
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> LLMResponse:
+    def chat(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None
+    ) -> LLMResponse:
         self.calls += 1
         table_h = self.catalog.get("kd_table_01").bbox_m[2]
         mug_h = self.catalog.get("kd_mug_01").bbox_m[2]
@@ -238,7 +235,11 @@ class _DemoSelfCorrectingVLM:
             return LLMResponse(
                 content="先检索本地高保真多凸包餐厨资产，获取精确尺寸与支撑面高度。",
                 tool_calls=(
-                    ToolCall("call_1", "search_assets", {"query": "table mug bowl plate bottle", "detailed_only": True}),
+                    ToolCall(
+                        "call_1",
+                        "search_assets",
+                        {"query": "table mug bowl plate bottle", "detailed_only": True},
+                    ),
                 ),
                 usage={"prompt_tokens": 310, "completion_tokens": 42},
             )
@@ -249,29 +250,56 @@ class _DemoSelfCorrectingVLM:
                     ToolCall(
                         "call_2",
                         "insert_asset",
-                        {"asset_id": "kd_table_01", "name": "dining_table", "pos": [0.0, 0.0, table_h / 2.0], "dynamic": False},
+                        {
+                            "asset_id": "kd_table_01",
+                            "name": "dining_table",
+                            "pos": [0.0, 0.0, table_h / 2.0],
+                            "dynamic": False,
+                        },
                     ),
                     ToolCall(
                         "call_3",
                         "insert_asset",
-                        {"asset_id": "kd_mug_01", "name": "blue_mug", "pos": [-0.26, -0.06, table_h - 0.035], "yaw_deg": 24, "dynamic": True},
+                        {
+                            "asset_id": "kd_mug_01",
+                            "name": "blue_mug",
+                            "pos": [-0.26, -0.06, table_h - 0.035],
+                            "yaw_deg": 24,
+                            "dynamic": True,
+                        },
                     ),
                     ToolCall(
                         "call_4",
                         "insert_asset",
-                        {"asset_id": "kd_bowl_01", "name": "ceramic_bowl", "pos": [0.04, 0.05, table_h + bowl_h / 2.0 + 0.002], "yaw_deg": -15, "dynamic": True},
+                        {
+                            "asset_id": "kd_bowl_01",
+                            "name": "ceramic_bowl",
+                            "pos": [0.04, 0.05, table_h + bowl_h / 2.0 + 0.002],
+                            "yaw_deg": -15,
+                            "dynamic": True,
+                        },
                     ),
                     ToolCall(
                         "call_5",
                         "insert_asset",
-                        {"asset_id": "kd_plate_01", "name": "dinner_plate", "pos": [0.34, -0.04, table_h + plate_h / 2.0 + 0.002], "dynamic": True},
+                        {
+                            "asset_id": "kd_plate_01",
+                            "name": "dinner_plate",
+                            "pos": [0.34, -0.04, table_h + plate_h / 2.0 + 0.002],
+                            "dynamic": True,
+                        },
                     ),
                     ToolCall(
                         "call_6",
                         "insert_asset",
-                        {"asset_id": "kd_bottle_01", "name": "glass_bottle", "pos": [-0.08, 0.22, table_h + bottle_h / 2.0 + 0.002], "dynamic": True},
+                        {
+                            "asset_id": "kd_bottle_01",
+                            "name": "glass_bottle",
+                            "pos": [-0.08, 0.22, table_h + bottle_h / 2.0 + 0.002],
+                            "dynamic": True,
+                        },
                     ),
-                    ToolCall("call_7", "verify_xml", {"settle_steps": 120, "render": True}),
+                    ToolCall("call_7", "verify_xml", {"settle_steps": 150, "render": True}),
                 ),
                 usage={"prompt_tokens": 640, "completion_tokens": 168},
             )
@@ -285,9 +313,15 @@ class _DemoSelfCorrectingVLM:
                     ToolCall(
                         "call_8",
                         "insert_asset",
-                        {"asset_id": "kd_mug_01", "name": "blue_mug", "pos": [-0.26, -0.06, table_h + mug_h / 2.0 + 0.002], "yaw_deg": 24, "dynamic": True},
+                        {
+                            "asset_id": "kd_mug_01",
+                            "name": "blue_mug",
+                            "pos": [-0.26, -0.06, table_h + mug_h / 2.0 + 0.002],
+                            "yaw_deg": 24,
+                            "dynamic": True,
+                        },
                     ),
-                    ToolCall("call_9", "verify_xml", {"settle_steps": 120, "render": True}),
+                    ToolCall("call_9", "verify_xml", {"settle_steps": 150, "render": True}),
                 ),
                 usage={"prompt_tokens": 1020, "completion_tokens": 96},
             )
@@ -427,15 +461,21 @@ class StudioBackend:
         import random
 
         if preset_id == "kitchen_high_fidelity":
-            return self.run_demo_trace("一张餐桌，上面摆放蓝色马克杯、陶瓷碗、餐盘和玻璃瓶，要求多凸包高保真且零穿模。")
+            return self.run_demo_trace(
+                "一张餐桌，上面摆放蓝色马克杯、陶瓷碗、餐盘和玻璃瓶，要求多凸包高保真且零穿模。"
+            )
 
         if preset_id == "level2_nested_collision":
             xml, _, _ = _build_level2_nested_pair(random.Random(42), "colliding")
-            return self.inspect_xml(xml, title="Level 2 · 嵌套坐标系穿模案例", settle_steps=80, render=True)
+            return self.inspect_xml(
+                xml, title="Level 2 · 嵌套坐标系穿模案例", settle_steps=80, render=True
+            )
 
         if preset_id == "level2_nested_floating":
             xml, _, _ = _build_level2_nested_pair(random.Random(43), "floating")
-            return self.inspect_xml(xml, title="Level 2 · 嵌套物体悬空案例", settle_steps=80, render=True)
+            return self.inspect_xml(
+                xml, title="Level 2 · 嵌套物体悬空案例", settle_steps=80, render=True
+            )
 
         if preset_id == "dessert_display":
             xml = create_base_xml("dessert_display")
@@ -448,14 +488,32 @@ class StudioBackend:
             )
             xml = merge_fragment(xml, a_s, b_s, enable_multiccd=d_s)
             placements = [
-                ("dessert_cream_cupcake_01", "cupcake_bottom", (-0.20, -0.14, 0.080 + 0.055 + 0.002)),
-                ("dessert_strawberry_square_01", "strawberry_bottom", (0.19, -0.15, 0.080 + 0.045 + 0.002)),
-                ("dessert_pink_mini_cake_01", "pink_cake_mid", (-0.15, -0.13, 0.310 + 0.045 + 0.002)),
+                (
+                    "dessert_cream_cupcake_01",
+                    "cupcake_bottom",
+                    (-0.20, -0.14, 0.080 + 0.055 + 0.002),
+                ),
+                (
+                    "dessert_strawberry_square_01",
+                    "strawberry_bottom",
+                    (0.19, -0.15, 0.080 + 0.045 + 0.002),
+                ),
+                (
+                    "dessert_pink_mini_cake_01",
+                    "pink_cake_mid",
+                    (-0.15, -0.13, 0.310 + 0.045 + 0.002),
+                ),
                 ("dessert_cream_cupcake_01", "cupcake_mid", (0.15, 0.12, 0.310 + 0.055 + 0.002)),
-                ("dessert_strawberry_square_01", "strawberry_top", (0.0, -0.10, 0.540 + 0.045 + 0.002)),
+                (
+                    "dessert_strawberry_square_01",
+                    "strawberry_top",
+                    (0.0, -0.10, 0.540 + 0.045 + 0.002),
+                ),
             ]
             for aid, name, pos in placements:
-                a_i, b_i, d_i, _ = self.fragments.get_or_build(aid, name=name, pos=pos, dynamic=True)
+                a_i, b_i, d_i, _ = self.fragments.get_or_build(
+                    aid, name=name, pos=pos, dynamic=True
+                )
                 xml = merge_fragment(xml, a_i, b_i, enable_multiccd=d_i)
             return self.inspect_xml(xml, title="三层甜点展示架", settle_steps=80, render=True)
 
@@ -466,17 +524,23 @@ class StudioBackend:
         xml: str,
         *,
         title: str = "Workspace Scene",
-        settle_steps: int = 120,
+        allow_static: bool = False,
+        settle_steps: int = 150,
         render: bool = True,
     ) -> dict[str, Any]:
         xml_hash = hashlib.sha256(xml.encode("utf-8")).hexdigest()[:12]
         rdir = self.render_dir / f"scene_{xml_hash}"
         analysis = analyze_xml_spatial(xml, crosscheck_mujoco=True)
         verification = verify_mujoco_xml(
-            xml, settle_steps=settle_steps, render=render, render_dir=rdir if render else None
+            xml,
+            allow_static=allow_static,
+            settle_steps=settle_steps,
+            render=render,
+            render_dir=rdir if render else None,
         )
         scene_3d = extract_render_geoms(xml)
         ver_dict = verification.to_dict(include_base64=False)
+        ver_dict["allow_static"] = bool(allow_static)
         ver_dict["renders"] = self._register_render_urls(ver_dict["renders"])
         return {
             "title": title,
@@ -489,7 +553,14 @@ class StudioBackend:
             "variants": [],
         }
 
-    def run_demo_trace(self, prompt: str, *, randomize_count: int = 4, seed: int = 42) -> dict[str, Any]:
+    def run_demo_trace(
+        self,
+        prompt: str,
+        *,
+        randomize_count: int = 4,
+        seed: int = 42,
+        allow_static: bool = False,
+    ) -> dict[str, Any]:
         ctx = self._snapshot_cordis_context(no_plugins=False)
         run_id = hashlib.sha256(
             f"{prompt}:{seed}:{len(ctx.mounted_names())}:{uuid4().hex}".encode()
@@ -500,11 +571,14 @@ class StudioBackend:
         agent = SceneAgent(vlm, catalog=self.catalog, cordis=ctx, max_turns=6)
         result = agent.run(
             prompt,
+            allow_static=allow_static,
             output_dir=out_dir,
             randomize_count=randomize_count,
             seed=seed,
         )
-        return self._package_agent_result(result, title="高保真餐厨桌面 · 自纠闭环")
+        return self._package_agent_result(
+            result, title="高保真餐厨桌面 · 自纠闭环", allow_static=allow_static
+        )
 
     def run_generate(
         self,
@@ -515,10 +589,16 @@ class StudioBackend:
         seed: int = 42,
         mode: str = "full",
         no_plugins: bool = False,
+        allow_static: bool = False,
         demo_mode: bool = False,
     ) -> dict[str, Any]:
         if demo_mode:
-            return self.run_demo_trace(prompt, randomize_count=max(randomize_count, 4), seed=seed)
+            return self.run_demo_trace(
+                prompt,
+                randomize_count=max(randomize_count, 4),
+                seed=seed,
+                allow_static=allow_static,
+            )
 
         cfg = load_llm_config()
         if not cfg.base_url or not cfg.model:
@@ -553,13 +633,16 @@ class StudioBackend:
         result = agent.run(
             prompt,
             images=saved_images,
+            allow_static=allow_static,
             output_dir=out_dir,
             randomize_count=randomize_count,
             seed=seed,
         )
-        return self._package_agent_result(result, title=prompt[:32])
+        return self._package_agent_result(result, title=prompt[:32], allow_static=allow_static)
 
-    def _package_agent_result(self, result: Any, *, title: str) -> dict[str, Any]:
+    def _package_agent_result(
+        self, result: Any, *, title: str, allow_static: bool = False
+    ) -> dict[str, Any]:
         # Copy generated renders under self.render_dir so /renders/<rel> serves them cleanly.
         run_tag = result.xml_sha256[:10]
         target_rdir = self.render_dir / f"trace_{run_tag}"
@@ -579,8 +662,10 @@ class StudioBackend:
                 for part in content:
                     if part.get("type") == "image_ref" and part.get("path") and result.output_dir:
                         try:
-                            rel = Path(part["path"]).resolve().relative_to(
-                                (result.output_dir / "renders").resolve()
+                            rel = (
+                                Path(part["path"])
+                                .resolve()
+                                .relative_to((result.output_dir / "renders").resolve())
                             )
                             part["url"] = f"/renders/trace_{run_tag}/{rel.as_posix()}"
                         except ValueError:
@@ -593,17 +678,32 @@ class StudioBackend:
                 analysis_dict = analyze_xml_spatial(result.xml, crosscheck_mujoco=True).to_dict()
                 scene_3d = extract_render_geoms(result.xml)
             except Exception:
-                analysis_dict = {"body_count": 0, "bodies": {}, "colliding_pairs": [], "floating_bodies": [], "assembly_valid": False}
+                analysis_dict = {
+                    "body_count": 0,
+                    "bodies": {},
+                    "colliding_pairs": [],
+                    "floating_bodies": [],
+                    "assembly_valid": False,
+                }
                 scene_3d = {"bodies": [], "meshes": {}}
         else:
-            analysis_dict = {"body_count": 0, "bodies": {}, "colliding_pairs": [], "floating_bodies": [], "assembly_valid": False}
+            analysis_dict = {
+                "body_count": 0,
+                "bodies": {},
+                "colliding_pairs": [],
+                "floating_bodies": [],
+                "assembly_valid": False,
+            }
             scene_3d = {"bodies": [], "meshes": {}}
         ver_dict = result.verification.to_dict(include_base64=False)
+        ver_dict["allow_static"] = bool(allow_static)
         for item in ver_dict.get("renders", []):
             if item.get("path") and result.output_dir:
                 try:
-                    rel = Path(item["path"]).resolve().relative_to(
-                        (result.output_dir / "renders").resolve()
+                    rel = (
+                        Path(item["path"])
+                        .resolve()
+                        .relative_to((result.output_dir / "renders").resolve())
                     )
                     item["url"] = f"/renders/trace_{run_tag}/{rel.as_posix()}"
                 except ValueError:
@@ -612,7 +712,9 @@ class StudioBackend:
         variant_payloads = []
         for var in result.variants:
             vrdir = self.render_dir / f"var_{var.xml_sha256[:10]}"
-            vrep = verify_mujoco_xml(var.xml, settle_steps=0, render=True, render_dir=vrdir, width=320, height=240)
+            vrep = verify_mujoco_xml(
+                var.xml, settle_steps=0, render=True, render_dir=vrdir, width=320, height=240
+            )
             vrenders = self._register_render_urls(vrep.to_dict(include_base64=False)["renders"])
             variant_payloads.append(
                 {
@@ -658,7 +760,9 @@ class StudioBackend:
         items = []
         for var in variants:
             vrdir = self.render_dir / f"var_{var.xml_sha256[:10]}"
-            vrep = verify_mujoco_xml(var.xml, settle_steps=0, render=True, render_dir=vrdir, width=320, height=240)
+            vrep = verify_mujoco_xml(
+                var.xml, settle_steps=0, render=True, render_dir=vrdir, width=320, height=240
+            )
             vrenders = self._register_render_urls(vrep.to_dict(include_base64=False)["renders"])
             items.append(
                 {
@@ -673,6 +777,64 @@ class StudioBackend:
                 }
             )
         return {"ok": True, "stats": stats, "variants": items}
+
+    def export_sft_record(
+        self,
+        trace: dict[str, Any] | None = None,
+        *,
+        min_score: float = 0.8,
+    ) -> dict[str, Any]:
+        from ..core.trace import TRACE_SCHEMA_VERSION, _eligible
+
+        with self._lock:
+            target = trace if trace is not None else self.latest_trace
+        if not isinstance(target, dict):
+            raise ValueError("No active trace available for SFT export")
+        schema = target.get("schema_version")
+        if schema is not None and schema != TRACE_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported trace schema_version: {schema!r}")
+        verification = target.get("verification")
+        score = float(target.get("verifier_score", 0.0))
+        if score < min_score or not _eligible(verification, target.get("final_xml_sha256"), score):
+            raise ValueError(
+                "Trace rejected: SFT export requires physics_review_version=2, "
+                f"training_eligible=True, settled_stable=True, and score >= {min_score:.2f}"
+            )
+        record = {
+            "trace_id": target["trace_id"],
+            "model": target["model"],
+            "reward": score,
+            "cordis_plugin_names": [p["name"] for p in target.get("cordis_plugins", [])],
+            "messages": target["messages"],
+            "final_xml_sha256": target.get("final_xml_sha256"),
+        }
+        return {
+            "ok": True,
+            "record": record,
+            "jsonl": json.dumps(record, ensure_ascii=False) + "\n",
+        }
+
+    def export_scene_glb(self, xml: str) -> dict[str, Any]:
+        from ..core.preview_glb import export_glb
+
+        if not xml or not xml.strip():
+            raise ValueError("Empty XML cannot be exported to GLB")
+        if not is_mujoco_available():
+            raise RuntimeError("MuJoCo runtime is required to export GLB")
+        tmp_glb = self.work_dir / f"export_{uuid4().hex[:8]}.glb"
+        try:
+            summary = export_glb(xml, tmp_glb)
+            raw = tmp_glb.read_bytes()
+        finally:
+            tmp_glb.unlink(missing_ok=True)
+        return {
+            "ok": True,
+            "filename": "scene.glb",
+            "mime_type": "model/gltf-binary",
+            "size_bytes": len(raw),
+            "glb_base64": base64.b64encode(raw).decode("ascii"),
+            "summary": summary,
+        }
 
 
 def create_studio_server(
@@ -756,7 +918,8 @@ def create_studio_server(
                     res = app.inspect_xml(
                         str(body["xml"]),
                         title=str(body.get("title", "Edited XML")),
-                        settle_steps=int(body.get("settle_steps", 120)),
+                        allow_static=bool(body.get("allow_static", False)),
+                        settle_steps=int(body.get("settle_steps", 150)),
                         render=bool(body.get("render", True)),
                     )
                     return self._send_json({"ok": True, **res})
@@ -770,9 +933,19 @@ def create_studio_server(
                         seed=int(body.get("seed", 42)),
                         mode=str(body.get("mode", "full")),
                         no_plugins=bool(body.get("no_plugins", False)),
+                        allow_static=bool(body.get("allow_static", False)),
                         demo_mode=bool(body.get("demo_mode", False)),
                     )
                     return self._send_json(res)
+                if parsed.path == "/api/export-glb":
+                    return self._send_json(app.export_scene_glb(str(body.get("xml", ""))))
+                if parsed.path == "/api/export-sft":
+                    return self._send_json(
+                        app.export_sft_record(
+                            body.get("trace"),
+                            min_score=float(body.get("min_score", 0.8)),
+                        )
+                    )
                 if parsed.path == "/api/cordis/toggle":
                     plugins = app.toggle_cordis_plugin(str(body["name"]), bool(body["enabled"]))
                     return self._send_json({"ok": True, "cordis_plugins": plugins})

@@ -150,7 +150,10 @@ class CordisContext:
     def collect_prompt_sections(self, state: dict[str, Any]) -> list[str]:
         sections: list[str] = []
         for _, hook in list(self._prompt_hooks):
-            out = hook(state)
+            try:
+                out = hook(state)
+            except Exception:
+                continue
             if isinstance(out, str) and out.strip():
                 sections.append(out.strip())
             elif isinstance(out, list):
@@ -164,7 +167,11 @@ class CordisContext:
         current = dict(arguments)
         hints: list[str] = []
         for plugin_name, hook in list(self._before_tool_hooks):
-            outcome = hook(tool_name, current, state)
+            try:
+                outcome = hook(tool_name, current, state)
+            except Exception as exc:
+                hints.append(f"[{plugin_name}] hook error: {type(exc).__name__}: {exc}")
+                continue
             if not outcome:
                 continue
             if "arguments" in outcome and isinstance(outcome["arguments"], dict):
@@ -184,7 +191,10 @@ class CordisContext:
     ) -> dict[str, Any]:
         current = dict(result)
         for _, hook in list(self._after_tool_hooks):
-            updated = hook(tool_name, arguments, current, state)
+            try:
+                updated = hook(tool_name, arguments, current, state)
+            except Exception:
+                continue
             if isinstance(updated, dict):
                 current = updated
         return current
@@ -192,7 +202,10 @@ class CordisContext:
     def run_after_verify(self, xml: str, report: dict[str, Any]) -> dict[str, Any]:
         current = dict(report)
         for _, hook in list(self._after_verify_hooks):
-            updated = hook(xml, current)
+            try:
+                updated = hook(xml, current)
+            except Exception:
+                continue
             if isinstance(updated, dict):
                 current = updated
         return current

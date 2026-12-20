@@ -94,14 +94,20 @@ def test_prompt_hints_mode_aware_and_spatial_hint_edit_and_sspace() -> None:
     naked_prompt = "\n".join(ctx.collect_prompt_sections({"mode": "naked", "has_images": True}))
     assert "verify_xml" not in naked_prompt
     assert "search_assets" not in naked_prompt
+    assert "edit_object" not in naked_prompt
+    assert "configure_camera" not in naked_prompt
     assert "<worldbody>" in naked_prompt
     assert "texrepeat" in naked_prompt
 
     full_prompt = "\n".join(ctx.collect_prompt_sections({"mode": "full", "has_images": True}))
     assert "verify_xml" in full_prompt
     assert "search_assets" in full_prompt
+    assert "edit_object" in full_prompt
+    assert "material_crop" in full_prompt
+    assert "bbox_norm" in full_prompt
 
-    # Mount xml_spatial_hint and verify it triggers after edit_xml and enriches verify_xml with S-Space order.
+    # Mount xml_spatial_hint and verify it triggers after edit_xml, edit_object, settle_scene,
+    # and configure_camera, and enriches verify_xml with S-Space order.
     ctx.mount(
         spatial_plugin,
         PluginMeta(name="xml_spatial_hint", kind="tool_hook", purpose="zero-render spatial check"),
@@ -120,5 +126,83 @@ def test_prompt_hints_mode_aware_and_spatial_hint_edit_and_sspace() -> None:
     assert any("analytical collision" in h for h in after_edit.get("advisory_hints", []))
     assert after_edit["camera_sspace_order"]["left_to_right"] == ["left_box", "right_box"]
 
+    after_move = ctx.run_after_tool(
+        "edit_object",
+        {"name": "right_box", "action": "move", "delta_m": [-0.05, 0.0, 0.0]},
+        {"ok": True, "affected": ["right_box"]},
+        {"xml": colliding_xml, "has_images": False},
+    )
+    assert any("analytical collision" in h for h in after_move.get("advisory_hints", []))
+
+    after_settle = ctx.run_after_tool(
+        "settle_scene",
+        {"steps": 120},
+        {"ok": True},
+        {"xml": colliding_xml, "has_images": False},
+    )
+    assert any("analytical collision" in h for h in after_settle.get("advisory_hints", []))
+
+    clean_xml = """<mujoco><worldbody>
+      <geom type="plane" pos="0 0 0" size="3 3 0.05"/>
+      <camera name="cam_overview" pos="0 -1.5 0.8" xyaxes="1 0 0 0 0.45 0.89"/>
+      <body name="left_box" pos="-0.15 0 0.05"><freejoint/><geom type="box" size="0.05 0.05 0.05"/></body>
+      <body name="right_box" pos="0.15 0 0.05"><freejoint/><geom type="box" size="0.05 0.05 0.05"/></body>
+    </worldbody></mujoco>"""
+    after_cam = ctx.run_after_tool(
+        "configure_camera",
+        {"name": "cam_overview", "preset": "front"},
+        {"ok": True, "camera": "cam_overview"},
+        {"xml": clean_xml, "has_images": False},
+    )
+    assert after_cam["camera_sspace_order"]["left_to_right"] == ["left_box", "right_box"]
+
     ver_enriched = ctx.run_after_verify(colliding_xml, {"compiled": True})
     assert ver_enriched["camera_sspace_order"]["left_to_right"] == ["left_box", "right_box"]
+
+
+def test_cordis_hook_exception_isolation() -> None:
+    ctx = CordisContext()
+
+    def faulty_plugin(scope, _cfg):
+        def _bad_prompt(_state):
+            raise RuntimeError("prompt boom")
+
+        def _bad_before(_tool, _args, _state):
+            raise RuntimeError("before boom")
+
+        def _bad_after(_tool, _args, _res, _state):
+            raise RuntimeError("after boom")
+
+        def _bad_verify(_xml, _rep):
+            raise RuntimeError("verify boom")
+
+        scope.on_prompt(_bad_prompt)
+        scope.on_before_tool(_bad_before)
+        scope.on_after_tool(_bad_after)
+        scope.on_after_verify(_bad_verify)
+
+    def healthy_plugin(scope, _cfg):
+        scope.on_prompt(lambda _state: "healthy prompt")
+        scope.on_before_tool(lambda _t, _a, _s: {"hint": "healthy before"})
+        scope.on_after_tool(lambda _t, _a, res, _s: {**res, "healthy_after": True})
+        scope.on_after_verify(lambda _x, rep: {**rep, "healthy_verify": True})
+
+    ctx.mount(faulty_plugin, PluginMeta(name="faulty", kind="tool_hook", purpose="test isolation"))
+    ctx.mount(healthy_plugin, PluginMeta(name="healthy", kind="tool_hook", purpose="test sibling"))
+
+    assert ctx.collect_prompt_sections({}) == ["healthy prompt"]
+
+    args, hints, block = ctx.run_before_tool("write_xml", {"xml": "<mujoco/>"}, {})
+    assert block is None
+    assert args == {"xml": "<mujoco/>"}
+    assert any("[faulty] hook error: RuntimeError: before boom" in h for h in hints)
+    assert "[healthy] healthy before" in hints
+
+    after_res = ctx.run_after_tool("write_xml", {}, {"ok": True}, {})
+    assert after_res == {"ok": True, "healthy_after": True}
+
+    ver_res = ctx.run_after_verify("<mujoco/>", {"compiled": True})
+    assert ver_res == {"compiled": True, "healthy_verify": True}
+
+    assert ctx.unmount("faulty") is True
+    assert ctx.mounted_names() == ["healthy"]

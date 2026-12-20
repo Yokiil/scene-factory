@@ -2,8 +2,10 @@
 
 ## 当前主线（SceneFactory v2）
 
-- [ARCHITECTURE_V2.md](ARCHITECTURE_V2.md)：Scene-to-MJCF 核心架构、Cordis 可逆插件治理、S-Space 空间对齐与 MCP 接口说明
-- [BASELINE_EVALUATION.md](BASELINE_EVALUATION.md)：纯 LLM 裸跑（`write_xml` / `edit_xml`）vs 提示引导 vs 完整多模态 Agent 的 4 阶 16 题（96 次生成）碰撞率与几何布局合理性实测报告
+- [PHOTO_WORKFLOW.md](PHOTO_WORKFLOW.md)：桌面照片转 3D 场景识图复核、本地确定性装配、`scene.glb` 导出与样片复现指南
+- [IMAGE_TO_3D_ROADMAP.md](IMAGE_TO_3D_ROADMAP.md)：单张照片转可交互 3D 场景的迭代方案、样片与多维验收口径
+- [ARCHITECTURE_V2.md](ARCHITECTURE_V2.md)：Scene-to-MJCF 引擎分层架构（10 核心工具 / 48 有效资产 & 43 网格 / Physics Review V2 / Cordis 治理 / 13 CLI & 8 MCP 接口）
+- [BASELINE_EVALUATION.md](BASELINE_EVALUATION.md)：纯 LLM 裸跑（`write_xml` / `edit_xml`）vs 提示引导 vs 完整多模态 Agent 的 4 阶 16 题（96 次生成）碰撞率与几何布局合理性实测报告（代码基准现已扩展至 5 阶 19 题）
 
 ## 历史阶段封存文档（v1）
 

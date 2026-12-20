@@ -25,10 +25,10 @@
 
 | 维度 | 核心机制与模块 | 实测基线与对照结论 | 验证环境 |
 | --- | --- | --- | --- |
-| **v2.0 · 纯文件编辑裸跑 vs 完整闭环四阶实证（16 题 · 96 轮真实生成）** | **零启发式双模内核**（[`agent.py`](scene_factory/core/agent.py) · [`tools.py`](scene_factory/core/tools.py) · [`eval_baseline.py`](scene_factory/core/eval_baseline.py)）：`naked` 模式仅暴露 `write_xml` / `edit_xml`（零仿真判断、零插件拦截）vs `full` 模式 6 原子工具闭环 + `reasoning_content` 同轮保真回传 + **多轮过期渲染帧自动折叠**（详见 [96 场景实测报告](docs/BASELINE_EVALUATION.md)） | **强推理模型 `gpt-6.2-sol`**：纯裸跑 `G0` 编译通过 **`100.0% (16/16)`** · `t=0` 碰撞率 **`0.0%`**（`>1mm` 严苛阈值仍为 **`0/16`**）· 图文 `S-Space` 方位一致率 **`100.0% (61/61)`** · 平均 **`2.12` 轮**，较 `G2` 省 **`87.9%`** 输入 Token（`79.7k` vs `660.6k`）<br/>**轻量模型 `deepseek-v4.1-flash`**：`G0` 裸跑因 MJCF Schema 幻觉编译率仅 **`62.5% (10/16)`**，接入无拦截 `G2` 闭环后跃升至 **`100.0% (16/16)`** 编译通过与 **`93.8% (15/16)`** 几何合理；同时精准捕获 **`32.8%`** 斜视景深轴（`Y` 轴）镜像反转盲区 | `gpt-6.2-sol`<br/>`deepseek-v4.1-flash-1017`<br/>MuJoCo `3.3.7` · 4 阶 16 题 |
-| **零渲染纯 XML 运动学求解与 S-Space 空间探针** | **静态三维几何引擎**（[`geometry.py`](scene_factory/spatial/geometry.py) · [`benchmark.py`](scene_factory/spatial/benchmark.py) · [`sspace_probe.py`](scene_factory/spatial/sspace_probe.py)）：免物理引擎、免 GPU 渲染，直接解析 `<default class>` / `childclass` 继承链、`<worldbody>` 静态构件、嵌套 `SE(3)` 变换与 `3D OBB/SAT` 分离轴有符号距离，输出相机系 `S-Space`（`horizontal` / `vertical` / `distance`）投影 | 完整解剖 14 份未通过 MuJoCo 语法编译的裸跑 XML（实测内部三维 OBB 碰撞率 **`0.0%`**，100% 定位至标签层级与属性幻觉）<br/>支持旋转台面（如 $35^\circ$ 餐桌、$28^\circ$ 六宫格薄壁盒）精确有向矩形支撑边界判定 · 生成 3 级难度 Minimal-Pair 空间基准 · 支持 `6D` 隐状态盒探针、跨模态 Procrustes $R^2$ 对齐与右逆激活干预 $\Delta h = B\Delta p$ | Python `3.12` 纯标准库<br/>零第三方运行时依赖<br/>MuJoCo 接触距离交叉核验 |
-| **单次编译原地随机化与多凸包增量资产缓存** | **确定性几何增广与片段寻址**（[`randomizer.py`](scene_factory/core/randomizer.py) · [`assets.py`](scene_factory/core/assets.py) · [`mjcf.py`](scene_factory/core/mjcf.py)）：`48` 项本地刚体资产（含 `15` 项原创多凸包网格 `geometry.json`）+ SHA-256 内容寻址 `FragmentCache` + 单次编译 `MjModel` 原地参数覆写（`mj_setConst + mj_resetData + mj_forward`） | 批量随机变体仅需 **`native_compiles = 1`** 次原生编译，内存级完成位姿/质量/摩擦扰动与接触穿透筛查<br/>自动归一化 `euler` / `axisangle` 至单位四元数并清除冲突旋转属性 · 内置**有向支撑台面边界防越界约束**，杜绝边缘器皿随机平移后悬空坠落 | MuJoCo 原地内存 Patch<br/>纯 Python OBB 无引擎回退<br/>跨种子 `SHA-256` 100% 可复现 |
-| **Cordis 可逆插件微内核、3D Studio 与多协议交付** | **全栈解耦交付面**（[`cordis/`](scene_factory/cordis/) · [`studio/`](scene_factory/studio/) · [`mcp_server.py`](scene_factory/plugin_api/mcp_server.py)）：LIFO `PluginScope` 准入/退出治理（[`cordis.toml`](config/cordis.toml)）· 零前端构建依赖 Three.js WebGL 工作台 · 标准 JSON-RPC 2.0 `MCP` 服务端 · `647 KB` 独立自包含 Wheel 包 | 所有提示词注入与安全护栏均强制声明 `added_for_model` 与 `exit_criteria`，支持 `--no-plugins` 一键退出吃满新模型红利<br/>全仓 **`27/27`** MuJoCo 物理与渲染集成测试、纯 Python 核心测试、Ubuntu/Windows 双平台脱离源码目录独立 Wheel 安装冒烟测试 **100% 通过** | Ubuntu 24 (`xvfb` + `GL=disable`)<br/>Windows Python `3.12`<br/>GitHub Actions 双流水线 |
+| **v2.0 · 纯文件编辑裸跑 vs 完整闭环实证（4 阶 16 题 · 96 轮真实生成；基准现已扩至 5 阶 19 题）** | **零启发式双模内核 + 单图转 3D 复核管线**（[`agent.py`](scene_factory/core/agent.py) · [`photo.py`](scene_factory/core/photo.py) · [`tools.py`](scene_factory/core/tools.py) · [`eval_baseline.py`](scene_factory/core/eval_baseline.py)）：`naked` 模式仅暴露 `write_xml` / `edit_xml`（零仿真判断、零插件拦截）vs `full` 模式 **10 核心工具**闭环 + `assemble-photo` 锚点相机拟合与 UV 标尺复核 + **多轮过期渲染帧自动折叠**（详见 [96 场景实测报告](docs/BASELINE_EVALUATION.md) 与 [单图工作流](docs/PHOTO_WORKFLOW.md)） | **强推理模型 `gpt-6.2-sol`**：纯裸跑 `G0` 编译通过 **`100.0% (16/16)`** · `t=0` 碰撞率 **`0.0%`**（`>1mm` 严苛阈值仍为 **`0/16`**）· 图文 `S-Space` 方位一致率 **`100.0% (61/61)`** · 平均 **`2.12` 轮**，较 `G2` 省 **`87.9%`** 输入 Token（`79.7k` vs `660.6k`）<br/>**轻量模型 `deepseek-v4.1-flash`**：`G0` 裸跑因 MJCF Schema 幻觉编译率仅 **`62.5% (10/16)`**，接入无拦截 `G2` 闭环后跃升至 **`100.0% (16/16)`** 编译通过与 **`93.8% (15/16)`** 几何合理；同时精准捕获 **`32.8%`** 斜视景深轴（`Y` 轴）镜像反转盲区 | `gpt-6.2-sol`<br/>`deepseek-v4.1-flash-1017`<br/>MuJoCo `3.3.7` · 5 阶 19 题 |
+| **零渲染纯 XML 运动学求解与 S-Space 空间探针** | **静态三维几何引擎**（[`geometry.py`](scene_factory/spatial/geometry.py) · [`benchmark.py`](scene_factory/spatial/benchmark.py) · [`sspace_probe.py`](scene_factory/spatial/sspace_probe.py)）：免物理引擎、免 GPU 渲染，直接解析 `<default class>` / `childclass` 继承链、`<worldbody>` 静态构件、嵌套 `SE(3)` 变换与**解析球/圆柱有向距离 + 15 轴 `3D OBB/SAT`**，输出相机系 `S-Space`（`horizontal` / `vertical` / `distance`）投影 | 完整解剖 14 份未通过 MuJoCo 语法编译的裸跑 XML（实测内部三维 OBB 碰撞率 **`0.0%`**，100% 定位至标签层级与属性幻觉）<br/>消除圆形器皿方形 OBB 对角线假阳性穿模 · 支持旋转台面精确有向边界判定 · 生成 3 级难度 Minimal-Pair 空间基准 · 支持 `6D` 隐状态盒探针、Procrustes $R^2$ 对齐与右逆激活干预 $\Delta h = B\Delta p$ | Python `3.12` 纯标准库<br/>零第三方运行时依赖<br/>MuJoCo 接触距离交叉核验 |
+| **零依赖 GLB 凹腔资产管线与退火 Gibbs 随机化** | **确定性几何增广与片段寻址**（[`glb.py`](scene_factory/core/glb.py) · [`assets.py`](scene_factory/core/assets.py) · [`randomizer.py`](scene_factory/core/randomizer.py) · [`mjcf.py`](scene_factory/core/mjcf.py)）：注册表 `51` 条记录 / **`48` 项有效刚体资产**（含 **`43` 项高精度多部件网格 `geometry.json`** 与 **`9` 项 2.5D 凹腔容器**）+ `shape:*` 内联代理 + 单次编译 `MjModel` 原地覆写与退火 Gibbs 采样 | 批量随机变体仅需 **`native_compiles = 1`** 次原生编译，联合扰动 + 逐坐标退火 Gibbs 双阶段突破高密托盘指数级拒绝瓶颈<br/>自动提取开放器皿凹腔并支持 `pack_inside` / `lean_on` 6-DoF 沉降烘焙 · 内置**有向支撑台面边界防越界约束** | MuJoCo 原地内存 Patch<br/>纯 Python OBB 无引擎回退<br/>跨种子 `SHA-256` 100% 可复现 |
+| **Cordis 可逆微内核、Physics V2 门禁、Studio 与多协议交付** | **全栈解耦交付面**（[`cordis/`](scene_factory/cordis/) · [`verifier.py`](scene_factory/core/verifier.py) · [`preview_glb.py`](scene_factory/core/preview_glb.py) · [`studio/`](scene_factory/studio/) · [`mcp_server.py`](scene_factory/plugin_api/mcp_server.py)）：LIFO `PluginScope` 治理 · Physics Review V2 防作弊裁判 · 自包含米制 Y-up `scene.glb` 导出 · Three.js 工作台 · **13 子命令 CLI** & **8 工具 MCP** | 所有提示词注入与安全护栏强制声明 `added_for_model` 与 `exit_criteria`，支持 `--no-plugins` 一键退出<br/>`training_eligible` 严格拦截零动态体/零步预览/静态穿模混入 SFT 数据 · 全套 MuJoCo `3.3.7` 集成测试与 Ubuntu/Windows 独立自包含 Wheel（含全部 43 组网格）冒烟测试 **100% 通过** | Ubuntu 24 (`xvfb` + `GL=disable`)<br/>Windows Python `3.12`<br/>GitHub Actions 双流水线 |
 
 ---
 
@@ -38,12 +38,12 @@ SceneFactory v2 从早期重耦合的集成式物理沙盒（已完整封存于 
 
 | 维度 | 传统仿真场景脚本 / 硬拦截工作流 | SceneFactory v2 |
 | --- | --- | --- |
-| **职责边界与仿真解耦** | 场景生成与机械臂控制、特定仿真器 API、任务状态机死锁在同一单体仓库，外部 Agent 无法复用 | **彻底解耦**：核心零第三方依赖，仅输出标准自包含 MJCF XML，通过 CLI / Python SDK / 标准 `MCP` 协议随插随用 |
-| **模型演进与约束治理** | 出一个 bad case 就焊死一段正则或坐标拦截函数，流程沦为脆弱规则树，底座模型升级也吃不到红利 | **真 Agent + Cordis 可逆微内核**：默认仅 6 个正交原子原语；提示引导与护栏按 `PluginScope` 热插拔，模型达标一键退出 |
-| **几何诊断速度与容错** | 每次检查必须拉起完整物理仿真与离屏 GPU 渲染；一旦 XML 存在细微语法错误便直接崩溃，无几何反馈 | **毫秒级零渲染 `SE(3) + 3D OBB/SAT` 静态预检**：无需引擎与 GPU，即使存在非致命 Schema 错误仍能精确解算三维穿模与悬空 |
-| **跨模态空间方位一致性** | 仅依赖物理引擎判定“不穿模、不掉地”，对参考图前后景深（`Y` 轴）整体镜像颠倒完全失明 | **物理静置 + 相机系 `S-Space` 双维对账**：同步输出相机视角左右/高低/远近序列，精准捕获视觉—三维坐标投影翻转 |
+| **职责边界与仿真解耦** | 场景生成与机械臂控制、特定仿真器 API、任务状态机死锁在同一单体仓库，外部 Agent 无法复用 | **彻底解耦**：核心零第三方依赖，输出标准自包含 MJCF XML 与米制 Y-up `scene.glb`，通过 13 子命令 CLI / Python SDK / **8 工具 `MCP`** 随插随用 |
+| **模型演进与约束治理** | 出一个 bad case 就焊死一段正则或坐标拦截函数，流程沦为脆弱规则树，底座模型升级也吃不到红利 | **真 Agent + Cordis 可逆微内核**：`full` 开放 **10 个正交工具**（`naked` 收敛至 2 个编辑原语）；提示与护栏按 `PluginScope` 热插拔，达标一键退出 |
+| **几何诊断速度与容错** | 每次检查必须拉起完整物理仿真与离屏 GPU 渲染；一旦 XML 存在细微语法错误便直接崩溃，无几何反馈 | **毫秒级零渲染 `SE(3) + 解析球/柱 + 3D OBB/SAT` 静态预检**：无需引擎与 GPU，即使存在非致命 Schema 错误仍能精确解算三维穿模与悬空 |
+| **跨模态空间方位一致性** | 仅依赖物理引擎判定“不穿模、不掉地”，对参考图前后景深（`Y` 轴）整体镜像颠倒完全失明 | **物理静置 + 相机系 `S-Space` + 圆盘锚点透视反解**：同步校验相机视角左右/高低/远近序列与照片锚点重投影偏差 |
 | **多轮视觉上下文开销** | 每轮 `verify` 渲染图全量堆入历史消息，8~10 轮后请求体膨胀至数 MB 触发网关 TLS 断流且 Token 暴涨 | **双模分流 + 过期渲染帧自动折叠**：强模型走 2 轮裸写快车道（省 `88%` 输入 Token）；多轮闭环仅保留最新渲染视图，历史自动折叠为轻量引用 |
-| **随机增广与后训练数据** | 每次随机采样重新拼接并编译整份 XML；运行日志与特定业务规则缠绕，无法用于模型微调 | **单次编译原地 `MjModel` Patch + 有向边界留存**；每次运行自动产出标准 ChatML 多模态 [`agent_trace.v2`](scene_factory/core/trace.py)，一键导出 SFT/RL JSONL |
+| **随机增广与后训练数据** | 每次随机采样重新拼接并编译整份 XML；运行日志与特定业务规则缠绕，且易混入全静态作弊样本 | **单次编译原地 Patch + 退火 Gibbs 采样**；自动产出 [`agent_trace.v2`](scene_factory/core/trace.py)，经 **Physics Review V2 (`training_eligible`)** 防作弊门禁导出高质量 SFT/RL JSONL |
 
 ---
 
@@ -52,7 +52,7 @@ SceneFactory v2 从早期重耦合的集成式物理沙盒（已完整封存于 
 ### 1. 零启发式双模自主内核与多轮视觉载荷折叠（`scene_factory/core`）
 
 - **零特判多轮多模态主循环**：[`agent.py`](scene_factory/core/agent.py) 移除一切类别白名单、硬编码槽位枚举与流程拦截器，支持任意 OpenAI-compatible 多模态（图像 + 文本）工具调用端点（[`llm.py`](scene_factory/core/llm.py) 自动完成根域名 `/v1/chat/completions` 归一化、指数退避容错重试、思考模型 `reasoning_content` 同轮回传与异常日志密钥自动脱敏）。
-- **按模型能力分流的 `full` / `naked` 双运行模式**：[`tools.py`](scene_factory/core/tools.py) 定义 6 个正交原子工具（`search_assets`、`insert_asset`、`write_xml`、`edit_xml`、`verify_xml`、`randomize_xml`）；开启 `--mode naked` 时严格收敛工具面至最基础文件编辑原语 `("write_xml", "edit_xml")`，既能作为纯 LLM 空间推理的严格零反馈探针，也能为旗舰推理模型提供 **2 轮直出、节省 88% 输入 Token** 的极速生产通道。
+- **按模型能力分流的 `full` / `naked` 双运行模式与单图复核管线**：[`tools.py`](scene_factory/core/tools.py) 定义 **10 个正交核心工具**（`search_assets`、`insert_asset`、`edit_object`、`configure_camera`、`inspect_image_crop`、`settle_scene`、`write_xml`、`edit_xml`、`verify_xml`、`randomize_xml`）；开启 `--mode naked` 时严格收敛工具面至最基础文件编辑原语 `("write_xml", "edit_xml")`，为旗舰推理模型提供 **2 轮直出、节省 88% 输入 Token** 的极速生产通道；针对真实桌面照片，[`photo.py`](scene_factory/core/photo.py) 与 [`image_ops.py`](scene_factory/core/image_ops.py) 提供圆盘锚点相机拟合、射线—支撑面透视求交、纯标准库 PNG `[-1, +1]` UV 标尺裁剪及 1~3 轮视觉复核，并由 [`preview_glb.py`](scene_factory/core/preview_glb.py) 同步导出带 `material_crop` 色块贴图的米制 Y-up `scene.glb` 与 `comparison.png`。
 - **多轮过期离屏渲染帧自动折叠（Superseded Render Compaction）**：在长程自纠闭环中，每当新一轮 `verify_xml` 产出最新多视角 PNG 渲染图时，[`agent.py`](scene_factory/core/agent.py) 自动将历史轮次已过期的 `data:image/png;base64,...` 大载荷从实时请求上下文中折叠剥离，仅保留初始参考图与当前最新渲染视图（同时在本地 `trace.json` 完整保留每轮 `sha256` 图像引用），彻底消除长程多模态请求触发反向代理体积超限（TLS EOF）的问题。
 
 ### 2. Cordis 可逆插件微内核与约束生命周期治理（`scene_factory/cordis`）
@@ -66,23 +66,23 @@ SceneFactory v2 从早期重耦合的集成式物理沙盒（已完整封存于 
 ### 3. 零渲染纯 XML 运动学求解器（`SE(3) + 3D OBB/SAT`）与 `S-Space` 探针（`scene_factory/spatial`）
 
 - **完整 MJCF 继承链与世界系有向包围盒解析**：[`geometry.py`](scene_factory/spatial/geometry.py) 纯标准库直接解析 MuJoCo XML 中的多层 `<default class="...">` 与 `<body childclass="...">` 属性继承、`<worldbody>` 静态构件、内联网格顶点包络、`fromto` 胶囊/圆柱段以及任意层深父子嵌套旋转（`quat` / `euler` / `axisangle`），精确构建每个几何体的世界系 `GeomOBB`。
-- **三维分离轴定理（SAT）与旋转支撑面精确包含判定**：在 15 条候选分离轴（$3 + 3 + 9$ 叉积轴）上计算精确穿透深度与最小平移分离向量（MTV），并通过 `geom_contains_xy` 在水平支承件局部正交基底下校验有向矩形边界（如绕 Z 轴旋转 $35^\circ$ 的长桌或 $28^\circ$ 的六宫格收纳盒），彻底避免传统轴对齐包围盒（AABB）在斜向台面四角产生的误判。
+- **解析球/圆柱有向距离、15 轴三维分离轴定理（SAT）与旋转支撑面包含判定**：对球体与直立圆柱/盒子提供精确闭式有向距离（消除圆形器皿方形 OBB $(\sqrt{2}-1)r$ 对角线假阳性穿模），其余任意旋转体在 15 条候选分离轴（$3 + 3 + 9$ 叉积轴）上计算精确穿透深度与最小平移分离向量（MTV），并通过 `geom_contains_xy` 校验倾斜/旋转台面有向边界及器皿沿斜靠支撑。
 - **对接 `mirros-lab/s-space` 的基准生成与隐状态干预算法**：[`benchmark.py`](scene_factory/spatial/benchmark.py) 自动构建三级难度（平铺原语 / 三层父子嵌套反捷径 / 旋转多凸包资产）Minimal-Pair 数据集及精确字符级 `xml_name_spans`；[`sspace_probe.py`](scene_factory/spatial/sspace_probe.py) 实现岭回归 6D 空间盒探针（中心 + 半长）、视觉与 XML 空间轴正交 Procrustes $R^2$ 子空间对齐度及右逆最小范数激活编辑向量计算。
 
-### 4. 高保真多凸包资产缓存与免重编译原地随机化引擎（`assets` · `mjcf` · `randomizer`）
+### 4. 零依赖 GLB 凹腔资产管线与两阶段退火 Gibbs 随机化引擎（`glb` · `assets` · `mjcf` · `randomizer`）
 
-- **中英双语检索与多凸包内联片段缓存**：[`assets.py`](scene_factory/core/assets.py) 管理 [`data/assets/registry.jsonl`](data/assets/registry.jsonl) 中 48 项校验通过的家具、餐厨与甜点资产（其中 15 项携带经 `SOURCE.json` SHA-256 完整性锁定的多凸包网格 `geometry.json`，如 36 凸包马克杯、33 凸包餐盘、多层甜点架）；[`mjcf.py`](scene_factory/core/mjcf.py) 的 `FragmentCache` 以资产几何哈希与位姿参数寻址缓存 MJCF XML 子树，重复摆放零重复网格解析。
-- **单次编译原地 `MjModel` 随机化与防跌落边界留存**：[`randomizer.py`](scene_factory/core/randomizer.py) 仅调用 **1 次** `MjModel.from_xml_string`，在采样循环中直接覆写 `body_pos`、`body_quat`、`qpos0`、`body_mass`、`body_inertia` 与 `geom_friction` 并执行 `mj_setConst + mj_resetData + mj_forward` 筛除接触穿透样本；同时自动将手写 `euler`/`axisangle` 合并为单位四元数消除冲突属性，并锁定高处刚体所属支撑面有向边界，确保所有导出的 `variant_*.xml` 独立可编译、零越界坠落。
+- **中英双语检索、零依赖 GLB 解析与凹腔容器资产库**：[`assets.py`](scene_factory/core/assets.py) 与 [`glb.py`](scene_factory/core/glb.py) 管理 [`data/assets/registry.jsonl`](data/assets/registry.jsonl) 中 **51 条注册记录 / 48 项有效资产**，其中 **43 项携带经 `SOURCE.json` SHA-256 锁定的高精度多部件网格 `geometry.json`**（含全部 4 项 YCB 扫描资产 `bowl_001`、`plate_001`、`knife_001`、`mug_001`、Poly Haven CC0 家具餐厨及程序化甜点），通过 2.5D 高度场四向包络自动识别 **9 项开放凹腔容器（`cavity`）** 并生成径向斜切凸楔块碰撞体，同时支持库外物体 `shape:box|ellipsoid|cylinder:WxDxH` 内联代理与 `import-glb` 外部模型一键入库；[`mjcf.py`](scene_factory/core/mjcf.py) 的 `FragmentCache` 以资产几何哈希寻址缓存 MJCF 子树。
+- **单次编译原地 `MjModel` 随机化与退火 Gibbs 高密采样**：[`randomizer.py`](scene_factory/core/randomizer.py) 仅调用 **1 次** `MjModel.from_xml_string`，原位覆写位姿/质量/摩擦并执行 `mj_setConst + mj_resetData + mj_forward` 筛查穿透；结合快速联合扰动与逐坐标退火 Gibbs 回退采样（`1.0 -> 0.5 -> 0.2`），在高密托盘/分格盒中保持高通过率与支撑边界留存。
 
-### 5. 客观物理/多视角离屏裁判与后训练轨迹导出（`verifier` · `trace` · `eval_baseline`）
+### 5. Physics Review V2 防作弊裁判、6-DoF 沉降与后训练轨迹导出（`verifier` · `trace` · `eval_baseline`）
 
-- **跨平台稳健 MuJoCo 物理与离屏渲染裁判**：[`verifier.py`](scene_factory/core/verifier.py) 顺序执行 XML 编译、`t=0` 初始接触穿透测量、重力静置仿真（默认 `150` 步）、刚体跌落/滑移幅度统计与多机位离屏 RGB 渲染（内置纯标准库 `zlib` PNG 编码器、多线程 OpenGL 上下文互斥锁及无显示服务 `GLContext` 预检优雅降级，确保无 GPU/无 X11 服务器照常输出精确物理分）。
-- **四阶 16 题离线评测与后训练 JSONL 流水线**：[`eval_baseline.py`](scene_factory/core/eval_baseline.py) 将生成期与评测期严格隔离，自动汇总编译率、初始碰撞率、悬空率、出界率、尺度异常率与静置稳定率；[`trace.py`](scene_factory/core/trace.py) 将通过客观物理分数门槛（如 `--min-score 0.8`）的多轮自纠轨迹一键导出为标准 SFT / RL 训练数据。
+- **跨平台稳健 MuJoCo 物理审计 V2 与准静态沉降**：[`verifier.py`](scene_factory/core/verifier.py)（`physics_review_version = 2`）按 `5mm` 容差执行初始/静置穿透测量、独立固定结构 `mj_geomDistance` 穿模审计（`static_overlaps`）、末 8 步窗口真实受力有向支撑确认（`support_pairs`）、动态刚体防冻结/防零步预览审计及无头安全离屏 PNG 渲染；配套 `settle_xml_poses` 3 阶段 6-DoF 准静态沉降烘焙器皿盛放与斜靠平衡位姿。
+- **5 阶 19 题离线评测与防作弊 SFT JSONL 流水线**：[`eval_baseline.py`](scene_factory/core/eval_baseline.py) 将生成期与评测期严格隔离（含 Tier 1~4 冻结 96-run 基准及 Tier 5 凹盘拼盘/深碗斜靠木勺跨模态任务）；[`trace.py`](scene_factory/core/trace.py) 强制要求 `training_eligible = True` 与分数门槛（如 `--min-score 0.8`），杜绝纯静态退化或未验证轨迹混入 SFT / RL 训练数据。
 
 ### 6. Precision 3D Studio 工作台与零依赖 MCP 协议服务（`studio` · `plugin_api`）
 
-- **零构建依赖交互式三维工作台**：[`studio/server.py`](scene_factory/studio/server.py) 与内置 Three.js 视口（[`viewer.js`](scene_factory/studio/static/viewer.js)）提供实时 `3D 视口 / MuJoCo 离屏渲染 / XML 源码` 三态舞台，原生支持 `<default class>` 继承、`<material>` 着色、3D OBB 红色穿模包络框与分离轴箭头、嵌套 `SE(3)` 局部坐标轴架、多轮 Trace 回放、一键随机变体画廊及 Cordis 插件热开关。
-- **标准 JSON-RPC 2.0 `MCP` 服务端**：[`mcp_server.py`](scene_factory/plugin_api/mcp_server.py) 基于纯标准库 `stdio` 暴露 `search_assets`、`compose_assets_xml`、`verify_mujoco_xml`、`randomize_mujoco_xml` 与 `spatial_check_xml` 五大工具，可直接挂载至 Claude Code、Cursor、Codex 或自研 Agent 框架。
+- **零构建依赖交互式三维工作台**：[`studio/server.py`](scene_factory/studio/server.py) 与内置 Three.js 视口（[`viewer.js`](scene_factory/studio/static/viewer.js)）提供实时 `3D 视口 / MuJoCo 离屏渲染 / XML 源码` 三态舞台，原生支持 `<default class>` 继承、`<material>` 着色、3D OBB 红色穿模包络框与分离轴箭头、嵌套 `SE(3)` 局部坐标轴架、多轮 Trace 回放、一键 `scene.glb` 导出、随机变体画廊、SFT 准入校验及 Cordis 插件热开关。
+- **标准 JSON-RPC 2.0 `MCP` 服务端（8 工具）**：[`mcp_server.py`](scene_factory/plugin_api/mcp_server.py) 基于纯标准库 `stdio` 暴露 `search_assets`、`import_glb_asset`、`compose_assets_xml`、`spatial_check_xml`、`verify_mujoco_xml`、`randomize_mujoco_xml`、`export_scene_glb` 与 `assemble_photo_scene` 八大工具，可直接挂载至 Claude Code、Cursor、Codex 或自研 Agent 框架。
 
 ---
 
@@ -94,16 +94,16 @@ SceneFactory v2 从早期重耦合的集成式物理沙盒（已完整封存于 
 flowchart LR
     IN["图文多模态输入\nPrompt + Reference PNG"] --> CORDIS{"Cordis 可逆插件层\nconfig/cordis.toml\n--no-plugins 一键全退"}
     CORDIS -->|"mode='naked'\n强推理模型快车道"| NAKED["纯文件编辑原语\nwrite_xml · edit_xml\n2.1 轮直出 · 省 88% 输入 Token"]
-    CORDIS -->|"mode='full'\n多模态自纠闭环"| FULL["6 正交原子工具循环\nsearch_assets · insert_asset\nwrite_xml · edit_xml · verify_xml"]
+    CORDIS -->|"mode='full' / assemble-photo\n多模态自纠与照片复核闭环"| FULL["10 核心工具循环\nsearch/insert/edit_object/settle\ncrop_uv · configure_camera · verify"]
 
-    FULL --> SPATIAL["零渲染 XML 静态预检\nSE(3) 嵌套树 + 3D OBB/SAT\nS-Space 左右/前后序列"]
-    SPATIAL --> MJ["MuJoCo 客观物理与渲染\nt=0 穿透 + 150 步重力静置\n多机位离屏 PNG"]
+    FULL --> SPATIAL["零渲染 XML 静态预检\nSE(3) + 解析球/柱 + 3D OBB/SAT\nS-Space 左右/前后序列"]
+    SPATIAL --> MJ["MuJoCo Physics Review V2\n5mm 穿透 · 静态穿模 · 有向支撑\n多机位 PNG + Y-up scene.glb"]
     MJ --> COMPACT{"过期渲染帧自动折叠\n仅保留当前轮最新视图\n历史转为 sha256 引用"}
     COMPACT -->|"存在语法/穿模/方位偏差"| FULL
 
-    NAKED & COMPACT --> OUT["物理稳定 scene.xml"]
-    OUT --> RAND["原地 MjModel 随机化\nnative_compiles = 1\neuler 归一化 + 台面防越界"]
-    OUT & RAND --> TRACE[("原生后训练轨迹库\ntrace.json + variants/*.xml\nexport-sft -> SFT/RL JSONL")]
+    NAKED & COMPACT --> OUT["物理稳定 scene.xml + scene.glb"]
+    OUT --> RAND["原地 MjModel + Gibbs 随机化\nnative_compiles = 1\neuler 归一化 + 台面防越界"]
+    OUT & RAND --> TRACE[("防作弊后训练轨迹库\ntraining_eligible 门禁\nexport-sft -> SFT/RL JSONL")]
 
     classDef fast fill:#ecfdf5,stroke:#10b981,color:#064e3b;
     classDef loop fill:#eff6ff,stroke:#3b82f6,color:#1e3a8a;
@@ -124,28 +124,28 @@ flowchart LR
 ```mermaid
 flowchart TB
     subgraph L1["1 · Client Surfaces & External Protocol Hosts"]
-        STUDIO["Precision 3D Studio Web Workbench\nThree.js 3D OBB/SE(3) 视口 · MuJoCo 渲染对比 · Trace 时间线 · Cordis 热开关"]
-        CLI["scene-factory CLI & CI Harness\ngenerate · eval-baseline · verify · randomize · spatial-check · benchmark-xml · export-sft"]
-        MCP["Zero-Dep MCP Server (JSON-RPC 2.0 stdio)\nsearch_assets · compose_assets_xml · verify_mujoco_xml · randomize_mujoco_xml · spatial_check_xml"]
+        STUDIO["Precision 3D Studio Web Workbench\nThree.js 3D OBB/SE(3) 视口 · MuJoCo 渲染对比 · GLB 导出 · Trace 时间线 · Cordis 热开关"]
+        CLI["scene-factory CLI (13 Subcommands)\ngenerate · assemble-photo · eval-baseline · verify · randomize · import-glb · spatial-check · benchmark-xml · export-sft"]
+        MCP["Zero-Dep MCP Server (JSON-RPC 2.0 stdio · 8 Tools)\nsearch_assets · import_glb_asset · compose_assets_xml · spatial_check_xml · verify_mujoco_xml · randomize_mujoco_xml · export_scene_glb · assemble_photo_scene"]
     end
 
-    subgraph L2["2 · Zero-Heuristic Agent Loop & Reversible Cordis Microkernel"]
-        AGENT["SceneAgent & OpenAI-Compatible Multimodal Client\nfull / naked 双模 · reasoning_content 同轮保真 · 过期渲染帧自动折叠 · 密钥脱敏"]
+    subgraph L2["2 · Zero-Heuristic Agent Loop, Photo Pipeline & Reversible Cordis Microkernel"]
+        AGENT["SceneAgent, Photo Reconstructor & OpenAI-Compatible Multimodal Client\nfull (10 tools) / naked 双模 · 圆盘锚点相机拟合与 UV 标尺复核 · 过期渲染帧自动折叠"]
         KERNEL["CordisContext & Disposable PluginScope (LIFO Teardown)\nmjcf_prompt_hints · xml_spatial_hint (OBB + S-Space) · xml_safety_guard"]
     end
 
     subgraph L3["3 · Zero-Render Spatial Geometry & S-Space Engine"]
-        GEOM["Analytical MJCF SE(3) + 3D OBB/SAT Solver\ndefault/childclass 继承 · worldbody 静态件 · 旋转台面有向包含 · 相机系 S-Space 投影"]
+        GEOM["Analytical MJCF SE(3) + Sphere/Cylinder + 3D OBB/SAT Solver\ndefault/childclass 继承 · worldbody 静态件 · 旋转台面有向包含 · 相机系 S-Space 投影"]
         SSPACE["S-Space Benchmark & Inner-Programming Probes\n3-Level Minimal Pairs · 6D Ridge Box Probe · Procrustes R2 · Right-Inverse Steering"]
     end
 
-    subgraph L4["4 · MuJoCo Objective Judge & In-Place Randomizer"]
-        VERIFY["Objective Physics & Offscreen Renderer\nt=0 接触穿透 · 150 步重力静置 · 纯标准库 PNG 编码 · Headless GL 预检与线程锁"]
-        RANDOM["Single-Compile In-Place Randomizer\nMjModel 数组直接覆写 · euler->quat 无冲突合并 · 高处台面防越界重采样"]
+    subgraph L4["4 · MuJoCo Objective Judge V2, GLB Exporter & Gibbs Randomizer"]
+        VERIFY["Physics Review V2, 6-DoF Settle & Y-Up GLB Exporter\n5mm 穿透 · 静态穿模与有向支撑审计 · 3 阶段沉降烘焙 · Headless GL 预检 · scene.glb 贴图导出"]
+        RANDOM["Single-Compile Joint + Annealed Gibbs Randomizer\nMjModel 数组直接覆写 · 高密逐坐标退火采样 · 高处台面防越界重采样"]
     end
 
-    subgraph L5["5 · Asset Library, Fragment Cache & Post-Training Store"]
-        DATA[("48 Validated Assets + 15 Multi-Part Convex Meshes (SHA-256 Verified)\nContent-Addressed FragmentCache · scene_factory.agent_trace.v2 · SFT/RL JSONL")]
+    subgraph L5["5 · Zero-Dep GLB Asset Library, Fragment Cache & Post-Training Store"]
+        DATA[("48 Active Assets (51 Registry) · 43 Multi-Part Meshes · 9 Concave Vessels · shape:* Proxies\nContent-Addressed FragmentCache · scene_factory.agent_trace.v2 (training_eligible) · SFT/RL JSONL")]
     end
 
     STUDIO <-->|"REST / Static"| AGENT
@@ -173,10 +173,10 @@ flowchart TB
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | **GPT `G0` 纯裸跑** | `write_xml`, `edit_xml` *(无插件)* | **`100.0%`** (`16/16`) | **`0.0%`** | **`0/16` (`0.0%`)** | **`0.0%`** | **`0.0% / 0.0%`** | `0.23 cm` | **`100.0%`** (`61/61`) | **`100.0%` (`16/16`)** | **`2.12` 轮** / **`79.7k + 62.0k`** |
 | **GPT `G1` 裸跑+Cordis** | `write_xml`, `edit_xml` *(含插件)* | **`100.0%`** (`16/16`) | **`0.0%`** | **`0/16` (`0.0%`)** | **`0.0%`** | **`0.0% / 0.0%`** | `0.31 cm` | **`100.0%`** (`61/61`) | **`100.0%` (`16/16`)** | `2.19` 轮 / `93.2k + 60.1k` |
-| **GPT `G2` 完整 Agent** | 全部 `6` 原子工具 + 渲染闭环 | **`100.0%`** (`16/16`) | **`0.0%`** | `1/16` (`6.2%`) | `6.2%` | **`0.0% / 0.0%`** | **`0.11 cm`** | **`100.0%`** (`56/56`) | **`100.0%` (`16/16`)** | `8.06` 轮 / `660.6k + 47.3k` |
+| **GPT `G2` 完整 Agent** | 完整工具闭环 + 渲染反馈 | **`100.0%`** (`16/16`) | **`0.0%`** | `1/16` (`6.2%`) | `6.2%` | **`0.0% / 0.0%`** | **`0.11 cm`** | **`100.0%`** (`56/56`) | **`100.0%` (`16/16`)** | `8.06` 轮 / `660.6k + 47.3k` |
 | **DS `G0` 纯裸跑** | `write_xml`, `edit_xml` *(无插件)* | `62.5%` (`10/16`) | **`0.0%`** | **`0/10` (`0.0%`)** | **`0.0%`** | **`0.0% / 0.0%`** | `0.64 cm` | `85.2%` (`52/61`) | `62.5%` (`10/16`) | **`2.62` 轮** / `103.5k + 167.7k` |
 | **DS `G1` 裸跑+Cordis** | `write_xml`, `edit_xml` *(早期提示)* | `50.0%` (`8/16`) | **`0.0%`** | **`0/8` (`0.0%`)** | **`0.0%`** | **`0.0% / 0.0%`** | `0.52 cm` | `85.2%` (`52/61`) | `50.0%` (`8/16`) | `2.56` 轮 / `102.4k + 177.3k` |
-| **DS `G2` 完整 Agent** | 全部 `6` 原子工具 + 渲染闭环 | **`100.0%`** (`16/16`) | `6.2%` (`1/16`) | `1/16` (`6.2%`) | `6.2%` | **`0.0% / 0.0%`** | **`0.29 cm`** | `67.2%` (`41/61`) | **`93.8%` (`15/16`)** | `10.56` 轮 / `1.35M + 308.2k` |
+| **DS `G2` 完整 Agent** | 完整工具闭环 + 渲染反馈 | **`100.0%`** (`16/16`) | `6.2%` (`1/16`) | `1/16` (`6.2%`) | `6.2%` | **`0.0% / 0.0%`** | **`0.29 cm`** | `67.2%` (`41/61`) | **`93.8%` (`15/16`)** | `10.56` 轮 / `1.35M + 308.2k` |
 
 ### 2. 四阶难度分项端到端几何合理率（End-to-End Geometry Plausible Rate）
 
@@ -241,19 +241,21 @@ flowchart TB
 
 ## CLI 命令与 MCP 协议接入
 
-### 1. `scene-factory` 核心命令速览
+### 1. `scene-factory` 全部 13 个 CLI 子命令速览
 
 | 子命令 | 核心用途 | 是否需要 LLM / MuJoCo |
 | --- | --- | --- |
-| `scene-factory generate` | 图文多模态生成 `scene.xml`、随机变体与后训练 `trace.json`（支持 `--mode full\|naked` 与 `--no-plugins`） | 需 LLM；MuJoCo 可选 |
-| `scene-factory eval-baseline` | 批量运行 4 阶 16 题基准，输出离线碰撞率、几何合理性与分阶 `REPORT.md` / `summary.json` | 需 LLM + MuJoCo |
-| `scene-factory verify` | 独立编译任意 MJCF XML，执行重力静置仿真并导出多视角离屏渲染 PNG 与客观评分 | 无需 LLM；需 MuJoCo |
-| `scene-factory randomize` | 单次编译原地扰动刚体位姿/质量/摩擦并校验接触与台面边界，批量产出 `variant_*.xml` | 无需 LLM；支持纯 Python 回退 |
-| `scene-factory spatial-check` | 零渲染纯 XML 解析嵌套 `SE(3)` 坐标、3D OBB 碰撞对、悬空刚体与相机系 `S-Space` 坐标 | **纯标准库零依赖** |
+| `scene-factory generate` | 图文多模态生成 `scene.xml`、`scene.glb`、随机变体与后训练 `trace.json`（支持 `--mode full\|naked`、`--allow-static`、`--require-dynamic`） | 需 LLM；MuJoCo 可选 |
+| `scene-factory assemble-photo` | 单张桌面照片转可交互 3D 场景：支持 `--layout` 本地确定性重放与 `--infer` 1~3 轮多模态复核，输出 `scene.xml` + `scene.glb` + `comparison.png` + `quality.json` | `--layout` 无需 LLM；需 MuJoCo |
+| `scene-factory eval-baseline` | 批量运行 5 阶 19 题基准，输出离线碰撞率、几何合理性、S-Space 方位一致率与分阶 `REPORT.md` / `summary.json` | 需 LLM + MuJoCo |
+| `scene-factory verify` | 独立编译任意 MJCF XML，执行 Physics Review V2 重力静置审计（支持 `--allow-static` / `--require-dynamic`）并导出多视角 PNG | 无需 LLM；需 MuJoCo |
+| `scene-factory randomize` | 单次编译原地扰动 + 退火 Gibbs 采样并校验接触与台面边界，批量产出 `variant_*.xml` | 无需 LLM；支持纯 Python 回退 |
+| `scene-factory spatial-check` | 零渲染纯 XML 解析嵌套 `SE(3)` 坐标、解析球/柱 + 3D OBB 碰撞对、悬空刚体与相机系 `S-Space` 坐标 | **纯标准库零依赖** |
 | `scene-factory benchmark-xml` | 生成兼容 `mirros-lab/s-space` 的 3 级难度 Minimal-Pair 空间碰撞数据集与字符级 Span | 无需 LLM；渲染可选 |
-| `scene-factory assets` / `plugins` | 中英双语检索本地 48 项高保真资产；查看 [`config/cordis.toml`](config/cordis.toml) 插件准入与退出状态 | **纯标准库零依赖** |
-| `scene-factory export-sft` | 按客观物理验证分数阈值筛选 `trace.json`，导出标准多轮 SFT / RL 训练 JSONL | **纯标准库零依赖** |
-| `scene-factory studio` / `mcp` | 启动 `http://127.0.0.1:8788` 三维交互工作台；或启动 JSON-RPC 2.0 `stdio` MCP 插件服务 | **零前端构建 / 零外部依赖** |
+| `scene-factory assets` / `import-glb` | 中英双语检索本地 48 项有效资产（43 项高精度网格 / 9 项凹腔容器）；或将外部 `.glb` 零依赖转换为 `geometry.json` 注册入库 | **纯标准库零依赖** |
+| `scene-factory plugins` | 查看 [`config/cordis.toml`](config/cordis.toml) 可逆插件准入与退出状态 | **纯标准库零依赖** |
+| `scene-factory export-sft` | 按 `physics_review_version >= 2`、`training_eligible` 与客观分数阈值筛选 `trace.json`，导出标准 SFT / RL 训练 JSONL | **纯标准库零依赖** |
+| `scene-factory studio` / `mcp` | 启动 `http://127.0.0.1:8788` 三维交互工作台；或启动 JSON-RPC 2.0 `stdio` MCP 插件服务（8 工具） | **零前端构建 / 零外部依赖** |
 
 ### 2. 常用工作流示例
 
@@ -263,23 +265,27 @@ export SCENE_FACTORY_LLM_BASE_URL="https://api.openai.com/v1"
 export SCENE_FACTORY_LLM_MODEL="gpt-4.1"
 export SCENE_FACTORY_LLM_API_KEY="sk-..."
 
-# 2) 图文输入生成高保真 MuJoCo 场景 + 10 组免重编译随机布局变体
+# 2) 单张真实桌面照片转可交互 3D 场景（--infer 在线识图复核 / --layout 本地确定性重放）
+scene-factory assemble-photo --image photo.png --infer --output outputs/my_photo
+scene-factory assemble-photo --image photo.png --layout docs/photo_layouts/03.json --output outputs/replay_03
+
+# 3) 图文输入生成高保真 MuJoCo 场景 + 10 组免重编译随机布局变体
 scene-factory generate \
   --prompt "一张木质餐桌，上面平稳摆放蓝色马克杯、陶瓷碗和餐盘，彼此留有间隙" \
   --image reference.png \
   --randomize 10 \
   --output outputs/dining_scene
 
-# 3) 纯 LLM 裸跑（仅开放 write_xml / edit_xml，关闭全部 Cordis 插件）与 16 题基准评测
+# 4) 纯 LLM 裸跑（仅开放 write_xml / edit_xml，关闭全部 Cordis 插件）与基准评测
 scene-factory generate --prompt "..." --mode naked --no-plugins --output outputs/naked_scene
 scene-factory eval-baseline --mode naked --workers 4 --output outputs/eval_g0_naked
 
-# 4) 零渲染 XML 静态几何检查、原地随机化与后训练 SFT 数据导出（无需 LLM）
+# 5) 零渲染 XML 静态几何检查、原地随机化与后训练 SFT 数据导出（无需 LLM）
 scene-factory spatial-check outputs/dining_scene/scene.xml --crosscheck-mujoco
 scene-factory randomize outputs/dining_scene/scene.xml --count 20 --xy-jitter 0.08 --yaw-jitter 30 --output outputs/variants
 scene-factory export-sft outputs/ --min-score 0.85 --output outputs/sft_traces.jsonl
 
-# 5) 启动 Precision 3D Studio 网页工作台（支持无 API Key 体验内置多轮物理自纠 Demo）
+# 6) 启动 Precision 3D Studio 网页工作台（支持无 API Key 体验内置多轮物理自纠 Demo）
 scene-factory studio --host 127.0.0.1 --port 8788
 ```
 
@@ -298,7 +304,7 @@ scene-factory studio --host 127.0.0.1 --port 8788
 }
 ```
 
-暴露的 5 个标准 MCP 工具：`search_assets`（双语检索高保真多凸包资产）、`compose_assets_xml`（增量缓存拼装 MJCF）、`spatial_check_xml`（毫秒级零渲染 SE(3)+OBB 与 S-Space 检查）、`verify_mujoco_xml`（真实物理静置与离屏渲染）、`randomize_mujoco_xml`（防越界确定性随机变体生成）。
+暴露的 **8 个标准 MCP 工具**：`search_assets`（双语检索 48 项有效资产 / 43 项高精度网格 / 9 项凹腔容器）、`import_glb_asset`（零依赖外部 `.glb` 导入注册）、`compose_assets_xml`（支持 `relation` / `surface_uv` / `settle` 增量缓存拼装 MJCF）、`spatial_check_xml`（毫秒级零渲染 SE(3)+OBB 与 S-Space 检查）、`verify_mujoco_xml`（Physics Review V2 静置审计与离屏渲染）、`randomize_mujoco_xml`（两阶段退火 Gibbs 防越界随机变体生成）、`export_scene_glb`（导出自包含米制 Y-up `.glb` 预览）与 `assemble_photo_scene`（确定性照片布局转 3D 场景打包）。
 
 ---
 
@@ -316,7 +322,7 @@ scene-factory studio --host 127.0.0.1 --port 8788
 # 1. 安装开发与 MuJoCo 物理验证依赖
 python -m pip install -e ".[dev,mujoco]"
 
-# 2. 静态检查、字节码编译与全套单元/MuJoCo 集成测试（27 项测试）
+# 2. 静态检查、字节码编译与全套单元/MuJoCo 集成测试
 python -m ruff check scene_factory tests
 python -B -m compileall -q scene_factory tests
 python -B -m pytest -p no:cacheprovider -q
@@ -324,7 +330,7 @@ python -B -m pytest -p no:cacheprovider -q
 # 3. 验证无 OpenGL 显示上下文时的物理回退保护
 MUJOCO_GL=disable python -B -m pytest -p no:cacheprovider -q tests/test_verifier_and_randomizer.py
 
-# 4. 构建独立自包含 Wheel（约 647 KB，内含 48 项资产与 15 组多凸包网格）
+# 4. 构建独立自包含 Wheel（内含 51 条资产注册表与全部 43 组高精度多部件网格）
 python -m pip wheel --no-deps -w dist .
 ```
 
@@ -343,36 +349,43 @@ scene-factory/
 │  ├─ cordis.toml                    # Cordis 可逆插件准入/退出声明（含 added_for_model 与 exit_criteria）
 │  └─ llm.example.json               # OpenAI-compatible 多模态模型配置模板（密钥通过环境变量注入）
 ├─ data/assets/
-│  ├─ registry.jsonl                 # 48 项校验通过的刚体资产元数据（尺寸/质量/摩擦/支撑面/标签）
-│  └─ source/<asset_id>/             # 15 组多凸包高精度网格 geometry.json 与 SHA-256 锁定清单 SOURCE.json
+│  ├─ registry.jsonl                 # 51 条记录 / 48 项有效刚体资产元数据（尺寸/质量/摩擦/支撑面/标签）
+│  └─ source/<asset_id>/             # 43 组高精度网格 geometry.json（含 9 个凹腔容器）与 SHA-256 锁定清单 SOURCE.json
 ├─ scene_factory/
 │  ├─ core/
 │  │  ├─ agent.py                    # 原生多轮多模态主循环（full/naked 双模 + reasoning 保真 + 过期渲染帧自动折叠）
 │  │  ├─ llm.py                      # 零依赖 OpenAI-compatible 图文 + Tool Calling 客户端（自动重试与密钥脱敏）
-│  │  ├─ tools.py                    # 6 正交原子工具执行器与裸跑文件编辑工具集隔离
-│  │  ├─ assets.py                   # 中英双语资产目录与多凸包 MJCF 片段构建器（兼容源码与独立 Wheel 路径）
+│  │  ├─ tools.py                    # 10 正交核心工具执行器与裸跑文件编辑工具集隔离
+│  │  ├─ assets.py                   # 双语资产目录、shape:* 内联代理与多部件 MJCF 片段构建器（兼容源码与独立 Wheel）
+│  │  ├─ glb.py                      # 零依赖二进制 GLB 解析、聚类减面、2.5D 凹腔检测与四级碰撞分解器
+│  │  ├─ image_ops.py                # 纯标准库 PNG 编解码、ROI 双线性裁剪缩放与 [-1,+1] UV 标尺绘制
+│  │  ├─ photo.py                    # 单张桌面照片锚点相机反解、透视支撑投影与 1~3 轮视觉复核装配器
+│  │  ├─ preview_glb.py              # 可见 MuJoCo 几何转米制 Y-up scene.glb 导出器（含折痕法线与色块贴图）
 │  │  ├─ mjcf.py                     # 标准 MJCF 骨架、片段合并、精确补丁与 SHA-256 内容寻址 FragmentCache
-│  │  ├─ verifier.py                 # 客观 MuJoCo 编译/静置裁判、纯标准库 PNG 编码与线程安全离屏渲染
-│  │  ├─ randomizer.py               # 单次编译原地 MjModel 随机化引擎（euler 归一化 + 有向台面防越界约束）
-│  │  ├─ trace.py                    # scene_factory.agent_trace.v2 轨迹录制与 SFT/RL JSONL 导出器
-│  │  └─ eval_baseline.py            # 4 阶 16 题碰撞率与三维几何合理性离线评测基准
+│  │  ├─ verifier.py                 # Physics Review V2 裁判、3 阶段 6-DoF 沉降、纯标准库 PNG 编码与无头安全离屏渲染
+│  │  ├─ randomizer.py               # 单次编译原地 MjModel + 退火 Gibbs 高密随机化引擎（有向台面防越界约束）
+│  │  ├─ trace.py                    # scene_factory.agent_trace.v2 轨迹录制与 training_eligible 防作弊 SFT 导出器
+│  │  └─ eval_baseline.py            # 5 阶 19 题碰撞率、几何合理性与 S-Space 跨模态方位对齐离线评测基准
 │  ├─ cordis/
 │  │  ├─ kernel.py                   # 可逆 PluginScope 微内核与 LIFO 析构钩子调度器
 │  │  ├─ loader.py                   # TOML/JSON 声明式插件装载器与跨环境默认配置解析
 │  │  └─ plugins/                    # prompt_hints.py（分模式提示）· spatial_check.py（OBB+S-Space）· xml_guard.py
 │  ├─ spatial/
-│  │  ├─ geometry.py                 # 零渲染 MJCF default/childclass 继承、嵌套 SE(3)、3D OBB/SAT 与 S-Space 投影
+│  │  ├─ geometry.py                 # 零渲染 MJCF 继承链、嵌套 SE(3)、解析球/柱 + 3D OBB/SAT 与 S-Space 投影
 │  │  ├─ benchmark.py                # 3 级难度 Minimal-Pair XML 空间碰撞基准生成器（含精确字符 Span）
 │  │  └─ sspace_probe.py             # 6D 隐状态盒线性探针、跨模态 Procrustes R2 对齐与右逆激活干预
 │  ├─ studio/
 │  │  ├─ server.py                   # Precision 3D Studio 零依赖本地 HTTP 服务与内置自纠 Demo VLM
 │  │  └─ static/                     # Three.js WebGL 视口（viewer.js）、多面板控制器（app.js）与样式
 │  ├─ plugin_api/
-│  │  └─ mcp_server.py               # 标准 JSON-RPC 2.0 stdio MCP 服务端（5 工具）
-│  └─ cli.py                         # 统一命令行入口 `scene-factory`
+│  │  └─ mcp_server.py               # 标准 JSON-RPC 2.0 stdio MCP 服务端（8 工具）
+│  └─ cli.py                         # 统一命令行入口 `scene-factory`（13 子命令）
 ├─ docs/
-│  ├─ ARCHITECTURE_V2.md             # SceneFactory v2 分层设计、设计哲学与模块清单
+│  ├─ ARCHITECTURE_V2.md             # SceneFactory v2 分层设计、设计哲学与 32 模块清单
 │  ├─ BASELINE_EVALUATION.md         # GPT vs DeepSeek 4 阶 16 题（96 场景）裸跑与完整闭环实测报告
+│  ├─ PHOTO_WORKFLOW.md              # 桌面照片转 3D 场景识图复核、本地装配与样片重放说明
+│  ├─ IMAGE_TO_3D_ROADMAP.md         # 单张照片转可交互 3D 场景迭代路线图与验收标准
+│  ├─ photo_layouts/                 # 01~03 桌面照片混合网格与代理材质贴图示范布局
 │  └─ images/                        # Studio 工作台实机截图、生成场景离屏渲染图与矢量 Logo
 ├─ tests/                            # 覆盖 Cordis、Agent/Trace、MJCF/Assets、Spatial/S-Space、Studio、MCP 与基准的测试集
 ├─ archive/v1/                       # 完整归档封存的 v1 阶段代码与文档（旧物理沙盒、Isaac/Franka 验收、装配与队列）
@@ -389,7 +402,8 @@ scene-factory/
 
 | 类别 | 文档 | 说明 |
 | --- | --- | --- |
-| **架构与设计理念** | [`docs/ARCHITECTURE_V2.md`](docs/ARCHITECTURE_V2.md) | 场景与仿真执行解耦、真 Agent 后训练轨迹设计、Cordis 可逆插件微内核与分层模块职责 |
+| **架构与设计理念** | [`docs/ARCHITECTURE_V2.md`](docs/ARCHITECTURE_V2.md) | 场景与仿真执行解耦、真 Agent 防作弊轨迹设计、Cordis 可逆插件微内核与 32 模块职责 |
+| **照片转 3D 场景与路线图** | [`docs/PHOTO_WORKFLOW.md`](docs/PHOTO_WORKFLOW.md) · [`docs/IMAGE_TO_3D_ROADMAP.md`](docs/IMAGE_TO_3D_ROADMAP.md) | `assemble-photo` 识图复核、本地样片重放、`scene.glb` 交付说明及单图转 3D 迭代验收标准 |
 | **96 场景实测基线报告** | [`docs/BASELINE_EVALUATION.md`](docs/BASELINE_EVALUATION.md) | `gpt-6.2-sol` 与 `deepseek-v4.1-flash` 在 `G0 裸跑 / G1 Cordis / G2 完整闭环` 下的编译率、`t=0` 碰撞率、微漂移与 `S-Space` 景深反转分析 |
 | **约束治理与模型配置** | [`config/cordis.toml`](config/cordis.toml) · [`config/llm.example.json`](config/llm.example.json) | 可逆插件准入/退出条件声明与多模态兼容端点配置模板 |
 | **版本演进与资产署名** | [`CHANGELOG.md`](CHANGELOG.md) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | `0.2.0 (v2)` 完整变更记录与随仓 CC0 / 原创三维资产许可说明 |

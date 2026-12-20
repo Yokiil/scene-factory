@@ -42,6 +42,8 @@
             <span id="tel-collision">—</span>
             <span class="dot-sep">·</span>
             <span id="tel-score">Score —</span>
+            <span class="dot-sep">·</span>
+            <span id="tel-eligibility">SFT —</span>
           </div>
         </div>
 
@@ -56,6 +58,7 @@
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
             </svg>
           </button>
+          <button id="btn-export-glb" class="subtle-btn" type="button">导出 GLB</button>
           <button id="btn-export-xml" class="subtle-btn" type="button">导出 XML</button>
         </div>
       </header>
@@ -155,6 +158,10 @@
                   <input id="opt-no-plugins" type="checkbox" />
                   <span>裸模型</span>
                 </label>
+                <label class="micro-toggle" title="允许纯静态装饰场景通过沉降校验（将标记为 Static Only，禁止导出 SFT）">
+                  <input id="opt-allow-static" type="checkbox" />
+                  <span>允许静态</span>
+                </label>
                 <button id="btn-demo-trace" class="text-btn" type="button">运行离线自纠 Demo</button>
               </div>
               <span id="command-status" class="command-status mono">Ready</span>
@@ -220,7 +227,10 @@
                 <small class="muted mono">POST-TRAINING TRACE</small>
                 <div id="trace-meta" class="trace-meta-line">—</div>
               </div>
-              <button id="btn-export-sft" class="subtle-btn" type="button" disabled>导出 SFT</button>
+              <div class="trace-actions">
+                <span id="trace-eligibility" class="micro-pill muted">No Trace</span>
+                <button id="btn-export-sft" class="subtle-btn" type="button" disabled>导出 SFT</button>
+              </div>
             </div>
             <div id="trace-timeline" class="trace-timeline">
               <div class="empty-note">当前场景未附带多轮 Trace。点击底部「运行离线自纠 Demo」或配置多模态 LLM 生成即可查看完整可训练轨迹。</div>
