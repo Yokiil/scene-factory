@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field
+import xml.etree.ElementTree as ET
 import math
 from pathlib import Path
 from typing import Any, Sequence
@@ -20,11 +21,13 @@ from ..spatial.geometry import (
 )
 from .assets import AssetCatalog, sanitize_mjcf_name
 from .image_ops import crop_and_annotate_image
+from .photo import fit_camera, reference_size
 from .mjcf import (
     FragmentCache,
     create_base_xml,
     inspect_xml_summary,
     merge_fragment,
+    format_xml,
     patch_xml,
     set_xml_camera,
 )
@@ -33,6 +36,17 @@ from .verifier import VerificationReport, settle_xml_poses, verify_mujoco_xml
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_object",
+            "description": "Move a top-level object and its supported children by delta_m, or remove an unused leaf. Use insert_asset with the SAME name to replace it.",
+            "parameters": {"type": "object", "required": ["name", "action"], "properties": {
+                "name": {"type": "string"}, "action": {"type": "string", "enum": ["move", "remove"]},
+                "delta_m": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+            }},
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -65,7 +79,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "Supports explicit world `pos: [x, y, z]` OR relative surface placement via `support` "
                 "('floor' or supporter body name) + `surface_uv: [u, v]` in [-1, 1] (u: -1 left to +1 "
                 "right; v: -1 front/near-camera/lower-in-image to +1 back/far-from-camera/higher-in-image) "
-                "with automatic resting Z height and collision avoidance."
+                "with automatic resting Z height and collision avoidance. For missing objects ONLY use "
+                "asset_id='shape:ellipsoid:0.08x0.04x0.02' (box, cylinder or ellipsoid, full X/Y/Z in meters), "
+                "rgba=[r,g,b,1] and mass_kg. Mix freely with real meshes in the same batch. Batch failure rolls back."
             ),
             "parameters": {
                 "type": "object",
@@ -83,6 +99,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "required": ["asset_id", "name"],
                             "properties": {
                                 "asset_id": {"type": "string"},
+                                "material_crop": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                                                  "description": "Small clean material swatch [left,top,right,bottom], 0..1, top-left origin. Used on GLB proxy shapes."},
                                 "name": {"type": "string"},
                                 "pos": {
                                     "type": "array",
@@ -125,10 +143,21 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                                 "avoid_collisions": {"type": "boolean", "default": True},
                                 "mass_kg": {"type": "number"},
                                 "friction": {"type": "number"},
+                                "rgba": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
                             },
                         },
                     },
                     "asset_id": {"type": "string"},
+                    "material_crop": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": (
+                            "Small clean material swatch [left,top,right,bottom], 0..1, "
+                            "top-left origin. Used on GLB proxy shapes."
+                        ),
+                    },
                     "name": {"type": "string", "description": "Unique MuJoCo body name in the scene."},
                     "pos": {
                         "type": "array",
@@ -228,6 +257,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "maxItems": 3,
                     },
                     "fovy": {"type": "number"},
+                    "anchor": {"type": "string", "description": "Existing main body, ideally a round plate. Fits target and distance from bbox_norm. Use azimuth_deg for oblique views."},
+                    "bbox_norm": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                                  "description": "Reference anchor box [left,top,right,bottom] in 0..1. Provide elevation_deg for non-round objects."},
                 },
             },
         },
@@ -373,12 +405,24 @@ class SceneWorkspace:
     modified: bool = False
     render_root: Path | None = None
     reference_images: tuple[Path, ...] = ()
+    allow_static: bool = False
+    required_dynamic: tuple[str, ...] = ()
     verify_count: int = 0
     crop_count: int = 0
     last_verification: VerificationReport | None = None
     variants: list[RandomizedVariant] = field(default_factory=list)
     body_assets: dict[str, tuple[str, float]] = field(default_factory=dict)
+    material_crops: dict[str, tuple[float, ...]] = field(default_factory=dict)
     body_supports: dict[str, str] = field(default_factory=dict)
+    declared_movable: set[str] = field(default_factory=set)
+
+    def physics_contract(self) -> dict:
+        movable = self.declared_movable | set(self.required_dynamic)
+        return {
+            "required_dynamic": tuple(sorted(movable)),
+            "required_supports": tuple((k, v) for k, v in self.body_supports.items() if k in movable),
+            "allow_static": self.allow_static,
+        }
 
 
 def _translate_bodies_in_xml(
@@ -483,17 +527,11 @@ def _uv_to_supporter_local_xy(
     cam_r: tuple[float, float],
     cam_f: tuple[float, float],
 ) -> tuple[float, float]:
-    dot_ax_r = ax[0] * cam_r[0] + ax[1] * cam_r[1]
-    dot_ay_r = ay[0] * cam_r[0] + ay[1] * cam_r[1]
-    if abs(dot_ax_r) >= abs(dot_ay_r):
-        sx_sign = 1.0 if dot_ax_r >= 0.0 else -1.0
-        dot_ay_f = ay[0] * cam_f[0] + ay[1] * cam_f[1]
-        sy_sign = 1.0 if dot_ay_f >= 0.0 else -1.0
-        return sx_sign * u * hx_lim, sy_sign * v * hy_lim
-    sy_sign = 1.0 if dot_ay_r >= 0.0 else -1.0
-    dot_ax_f = ax[0] * cam_f[0] + ax[1] * cam_f[1]
-    sx_sign = 1.0 if dot_ax_f >= 0.0 else -1.0
-    return sx_sign * v * hx_lim, sy_sign * u * hy_lim
+    # Project actual camera axes into the support frame, not the nearest cardinal direction.
+    right = (ax[0]*cam_r[0]+ax[1]*cam_r[1], ay[0]*cam_r[0]+ay[1]*cam_r[1])
+    forward = (ax[0]*cam_f[0]+ax[1]*cam_f[1], ay[0]*cam_f[0]+ay[1]*cam_f[1])
+    return (hx_lim * max(-1, min(1, u*right[0]+v*forward[0])),
+            hy_lim * max(-1, min(1, u*right[1]+v*forward[1])))
 
 
 def _pack_cavity_items_2d(
@@ -1241,30 +1279,125 @@ class SceneToolbox:
             well_radius_m=float(cav["well_radius_m"]) * sup_scale,
             opening_radius_m=float(cav["opening_radius_m"]) * sup_scale,
         )
-        dot_ax_r = ax[0] * cam_r[0] + ax[1] * cam_r[1]
-        dot_ay_r = ay[0] * cam_r[0] + ay[1] * cam_r[1]
         for gi, (um, vm) in zip(group_indices, packed_cam_xy):
             it = dict(items_copy[gi])
             if it.get("surface_xy") is None and it.get("pos") is None:
-                if abs(dot_ax_r) >= abs(dot_ay_r):
-                    sx_s = 1.0 if dot_ax_r >= 0.0 else -1.0
-                    sy_s = 1.0 if (ay[0] * cam_f[0] + ay[1] * cam_f[1]) >= 0.0 else -1.0
-                    dx_l, dy_l = sx_s * um, sy_s * vm
-                else:
-                    sy_s = 1.0 if dot_ay_r >= 0.0 else -1.0
-                    sx_s = 1.0 if (ax[0] * cam_f[0] + ax[1] * cam_f[1]) >= 0.0 else -1.0
-                    dx_l, dy_l = sx_s * vm, sy_s * um
+                dx_l, dy_l = _uv_to_supporter_local_xy(um, vm, ax, ay, 1, 1, cam_r, cam_f)
                 it["surface_xy"] = [round(dx_l, 5), round(dy_l, 5)]
                 it.pop("surface_uv", None)
                 if not it.get("relation") or str(it.get("relation")).lower() == "on":
                     it["relation"] = "inside"
                 items_copy[gi] = it
 
+    def _edit_object(self, args: dict[str, Any]) -> dict[str, Any]:
+        ws = self.workspace
+        target = str(args["name"])
+        action = args["action"]
+        root = ET.fromstring(ws.xml)
+        world = root.find("worldbody")
+        body = (
+            next((b for b in world.findall("body") if b.get("name") == target), None)
+            if world is not None
+            else None
+        )
+        if body is None:
+            clean = sanitize_mjcf_name(target)
+            stale_key: str | None = None
+            for cand in (target, clean):
+                if (
+                    cand in ws.declared_movable
+                    or cand in ws.body_assets
+                    or cand in ws.material_crops
+                    or cand in ws.body_supports
+                    or cand in ws.body_supports.values()
+                ):
+                    stale_key = cand
+                    break
+            if action == "remove" and stale_key is not None:
+                group = {stale_key}
+                while children := {k for k, v in ws.body_supports.items() if v in group} - group:
+                    group.update(children)
+                if len(group) > 1:
+                    raise ValueError("Move or remove supported children first")
+                ws.declared_movable.discard(stale_key)
+                ws.body_assets.pop(stale_key, None)
+                ws.material_crops.pop(stale_key, None)
+                ws.body_supports.pop(stale_key, None)
+                ws.modified = True
+                return {"ok": True, "affected": [stale_key]}
+            raise ValueError(f"Unknown top-level body {target}")
+        group = {target}
+        while children := {k for k, v in ws.body_supports.items() if v in group} - group:
+            group.update(children)
+        if action == "remove":
+            if len(group) > 1 or body.find("body") is not None:
+                raise ValueError("Move or remove supported children first")
+            assert world is not None
+            world.remove(body)
+            if any(target == e.get(k) for e in root.iter() for k in ("target", "body", "body1", "body2")):
+                raise ValueError("Body still referenced by camera or constraint")
+            unused = {g.get("mesh") for g in body.iter("geom")} - {g.get("mesh") for g in world.iter("geom")}
+            asset_el = root.find("asset")
+            if asset_el is not None:
+                for mesh in list(asset_el.findall("mesh")):
+                    if mesh.get("name") in unused:
+                        asset_el.remove(mesh)
+            ws.xml = format_xml(root)
+            ws.declared_movable.discard(target)
+            ws.body_assets.pop(target, None)
+            ws.material_crops.pop(target, None)
+            ws.body_supports.pop(target, None)
+        elif action == "move":
+            delta = tuple(float(v) for v in args["delta_m"])
+            if len(delta) != 3 or not all(map(math.isfinite, delta)):
+                raise ValueError("Expected finite delta_m=[dx,dy,dz]")
+            ws.xml, _ = _translate_bodies_in_xml(ws.xml, sorted(group), delta)
+        else:
+            raise ValueError("Unknown action")
+        ws.modified = True
+        return {"ok": True, "affected": sorted(group)}
+
     def execute(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        ws = self.workspace
+        if name != "insert_asset":
+            return self._execute(name, arguments)
+        snapshot = (
+            ws.xml,
+            ws.modified,
+            ws.body_assets.copy(),
+            ws.body_supports.copy(),
+            ws.material_crops.copy(),
+            ws.declared_movable.copy(),
+        )
+        result, images = self._execute(name, arguments)
+        settle_rep = result.get("settle_report", {})
+        if not result.get("ok") or not settle_rep.get("ok", True) or settle_rep.get("rolled_back_falls"):
+            (
+                ws.xml,
+                ws.modified,
+                ws.body_assets,
+                ws.body_supports,
+                ws.material_crops,
+                ws.declared_movable,
+            ) = snapshot
+            result.update(ok=False, rolled_back=True)
+            if "error" not in result:
+                falls = settle_rep.get("rolled_back_falls")
+                result["error"] = (
+                    f"settle_xml_poses rolled back fallen bodies: {falls}"
+                    if falls
+                    else str(settle_rep.get("error") or settle_rep.get("reason") or "settle failed")
+                )
+            result.pop("completed", None)
+        return result, images
+
+    def _execute(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Run one tool call. Returns `(json_result, rendered_images_for_vlm)`."""
         if name not in self._allowed:
             return {"ok": False, "error": f"tool {name!r} is not enabled in current mode"}, []
         try:
+            if name == "edit_object":
+                return self._edit_object(arguments), []
             if name == "search_assets":
                 matches = self.catalog.search(
                     str(arguments.get("query", "")),
@@ -1300,7 +1433,7 @@ class SceneToolbox:
                             if sn not in packed_sups and len(groups_by_sup.get(sn, ())) >= 2:
                                 packed_sups.add(sn)
                                 self._pack_batch_group_if_cavity(items_work, groups_by_sup[sn], sn)
-                        single_res, _ = self.execute("insert_asset", items_work[idx])
+                        single_res, _ = self._execute("insert_asset", items_work[idx])
                         if not single_res.get("ok"):
                             return {
                                 "ok": False,
@@ -1404,6 +1537,9 @@ class SceneToolbox:
                 except Exception:
                     old_target_pos = None
 
+                crop = tuple(map(float, arguments.get("material_crop", [])))
+                if crop and (len(crop) != 4 or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)):
+                    raise ValueError("Expected material_crop=[left,top,right,bottom] in 0..1")
                 rgba_raw = arguments.get("rgba")
                 rgba = tuple(float(v) for v in rgba_raw) if rgba_raw is not None else None
                 assets, body, detailed, hit = self.fragments.get_or_build(
@@ -1426,7 +1562,14 @@ class SceneToolbox:
                     enable_multiccd=detailed,
                     replace_existing=True,
                 )
+                if dynamic:
+                    self.workspace.declared_movable.add(inserted_name)
+                else:
+                    self.workspace.declared_movable.discard(inserted_name)
                 self.workspace.body_assets[inserted_name] = (asset_id, scale)
+                self.workspace.material_crops.pop(inserted_name, None)
+                if crop and asset_id.startswith("shape:"):
+                    self.workspace.material_crops[inserted_name] = crop
                 if support and str(support).strip().lower() != "floor":
                     sup_norm = sanitize_mjcf_name(str(support).strip())
                     if sup_norm != inserted_name:
@@ -1485,6 +1628,8 @@ class SceneToolbox:
                 return out_payload, []
 
             if name == "configure_camera":
+                if "anchor" in arguments:
+                    arguments = fit_camera(self.workspace.xml, arguments, reference_size(self.workspace.reference_images))
                 updated_xml, cam_info = set_xml_camera(
                     self.workspace.xml,
                     name=str(arguments.get("name", "cam_overview")),
@@ -1501,13 +1646,12 @@ class SceneToolbox:
 
             if name == "write_xml":
                 xml = str(arguments["xml"])
+                summary = inspect_xml_summary(xml)
                 self.workspace.xml = xml
                 self.workspace.modified = True
-                summary = inspect_xml_summary(xml)
-                keep_names = {b["name"] for b in summary.get("bodies", [])}
-                self.workspace.body_supports = {
-                    k: v for k, v in self.workspace.body_supports.items() if k in keep_names and v in keep_names
-                }
+                self.workspace.body_assets.clear()
+                self.workspace.material_crops.clear()
+                self.workspace.body_supports.clear()
                 return {"ok": True, "summary": summary}, []
 
             if name == "edit_xml":
@@ -1516,9 +1660,14 @@ class SceneToolbox:
                     str(arguments["old_text"]),
                     str(arguments["new_text"]),
                 )
-                self.workspace.xml = updated
-                self.workspace.modified = True
                 summary = inspect_xml_summary(updated)
+                names = {b["name"] for b in summary["bodies"]}
+                ws = self.workspace
+                ws.xml = updated
+                ws.modified = True
+                ws.body_assets = {k: v for k, v in ws.body_assets.items() if k in names}
+                ws.material_crops = {k: v for k, v in ws.material_crops.items() if k in names}
+                ws.body_supports = {k: v for k, v in ws.body_supports.items() if k in names and v in names}
                 return {"ok": True, "summary": summary}, []
 
             if name == "verify_xml":
@@ -1530,9 +1679,11 @@ class SceneToolbox:
                 )
                 report = verify_mujoco_xml(
                     self.workspace.xml,
+                    **self.workspace.physics_contract(),
                     settle_steps=int(arguments.get("settle_steps", 150)),
                     render=bool(arguments.get("render", True)),
                     render_dir=rdir,
+                    **reference_size(self.workspace.reference_images),
                 )
                 self.workspace.last_verification = report
                 images = [

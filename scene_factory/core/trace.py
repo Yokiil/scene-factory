@@ -19,6 +19,16 @@ from uuid import uuid4
 TRACE_SCHEMA_VERSION = "scene_factory.agent_trace.v2"
 
 
+def _eligible(report: dict[str, Any] | None, sha: str | None, score: float) -> bool:
+    return bool(
+        report and sha and report.get("physics_review_version") == 2
+        and report.get("training_eligible") is True
+        and report.get("settled_stable") is True and report.get("compiled") is True
+        and report.get("xml_sha256") == sha and report.get("score") == score
+        and report.get("free_body_count", 0) > 0 and report.get("settle_steps", 0) >= 150
+    )
+
+
 @dataclass
 class AgentTrace:
     """Complete self-contained trajectory ready for post-training and ablations."""
@@ -80,7 +90,9 @@ class AgentTrace:
         return dest
 
     def to_sft_record(self) -> dict[str, Any]:
-        """Project into a standard multi-turn SFT / RL trajectory record."""
+        """Project a validated run into a standard multi-turn SFT / RL trajectory record."""
+        if not _eligible(self.verification, self.final_xml_sha256, self.verifier_score):
+            raise ValueError("Trace requires a passing physics review for its final XML")
         return {
             "trace_id": self.trace_id,
             "model": self.model,
@@ -118,7 +130,7 @@ def export_sft_jsonl(
         if data.get("schema_version") != TRACE_SCHEMA_VERSION:
             continue
         score = float(data.get("verifier_score", 0.0))
-        if score < min_score:
+        if score < min_score or not _eligible(data.get("verification"), data.get("final_xml_sha256"), score):
             continue
         record = {
             "trace_id": data["trace_id"],

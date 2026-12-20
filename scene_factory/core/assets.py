@@ -213,6 +213,21 @@ class AssetCatalog:
         return len(self._entries)
 
     def get(self, asset_id: str) -> AssetEntry:
+        if asset_id.startswith("shape:"):
+            # Inline dimensions are part of the fragment cache key. No registry writes.
+            _, kind, dims = asset_id.split(":")
+            xyz = tuple(float(v) for v in dims.split("x"))
+            if kind not in {"box", "ellipsoid", "cylinder"} or len(xyz) != 3 or not all(
+                math.isfinite(x) and 0 < x <= 20 for x in xyz
+            ):
+                raise ValueError("Use shape:box|ellipsoid|cylinder:WxDxH with full extents in meters")
+            if kind == "cylinder":
+                if not math.isclose(xyz[0], xyz[1], rel_tol=0.02, abs_tol=0.0001):
+                    raise ValueError("cylinder diameters differ by >2%; use equal diameters or a mesh")
+                diameter = (xyz[0] + xyz[1]) / 2
+                xyz = (diameter, diameter, xyz[2])
+            return AssetEntry(asset_id, kind, "custom", xyz, max(0.001, math.prod(xyz) * 450),
+                              0.8, primitive=kind, status="proxy")
         if asset_id not in self._entries:
             raise KeyError(f"unknown asset_id: {asset_id!r}")
         return self._entries[asset_id]
@@ -264,6 +279,8 @@ class AssetCatalog:
 
     def load_mesh_parts(self, asset_id: str) -> list[dict[str, Any]] | None:
         """Load verified multi-part geometry (`geometry.json` or on-the-fly `.glb` conversion)."""
+        if asset_id.startswith("shape:"):
+            return None
         if asset_id in self._mesh_cache:
             return self._mesh_cache[asset_id]
         folder = self.assets_dir / "source" / asset_id
@@ -526,6 +543,8 @@ class AssetCatalog:
 
 
 def _primitive_shape(primitive: str, bbox: tuple[float, float, float]) -> tuple[str, tuple[float, ...]]:
+    if primitive == "ellipsoid":
+        return primitive, tuple(v / 2 for v in bbox)
     if primitive == "sphere":
         return "sphere", (max(bbox) / 2.0,)
     if primitive in {"cylinder", "capsule"}:

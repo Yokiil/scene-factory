@@ -1,0 +1,12 @@
+{
+  "camera": {"anchor": "plate", "bbox_norm": [0.12, 0.31, 0.59, 0.86], "elevation_deg": 49, "fovy": 33},
+  "items": [
+    {"asset_id": "shape:box:1.4x1.1x0.06", "name": "table", "dynamic": false, "pos": [0, 0, 0.7], "rgba": [0.39, 0.24, 0.15, 1], "material_crop": [0.03, 0.015, 0.62, 0.21]},
+    {"asset_id": "kd_plate_01", "name": "plate", "support": "table", "surface_xy": [0, 0], "rgba": [0.95, 0.94, 0.9, 1]},
+    {"asset_id": "shape:box:0.165x0.078x0.025", "name": "bread_base", "relation": "inside", "yaw_deg": 4, "support": "plate", "surface_xy": [0, 0], "rgba": [0.92, 0.74, 0.44, 1], "material_crop": [0.21, 0.575, 0.35, 0.615]},
+    {"asset_id": "shape:box:0.15x0.073x0.014", "name": "bacon", "yaw_deg": 3, "support": "bread_base", "surface_xy": [0, 0], "rgba": [0.5, 0.15, 0.08, 1], "material_crop": [0.297, 0.45, 0.465, 0.485]},
+    {"asset_id": "shape:ellipsoid:0.185x0.085x0.058", "name": "bun", "yaw_deg": 5, "support": "bacon", "surface_xy": [0, 0], "rgba": [0.84, 0.55, 0.21, 1], "material_crop": [0.26, 0.293, 0.48, 0.393]},
+    {"asset_id": "kd_mug_01", "name": "cup", "scale": 1.18, "yaw_deg": -18, "support": "table", "surface_xy": [0.222, 0.023], "rgba": [0.57, 0.67, 0.7, 1]},
+    {"asset_id": "shape:cylinder:0.081x0.081x0.103", "name": "coffee", "relation": "inside", "mass_kg": 0.19, "support": "cup", "surface_xy": [0, 0], "rgba": [0.36, 0.21, 0.12, 1], "material_crop": [0.737, 0.199, 0.818, 0.32]}
+  ]
+}

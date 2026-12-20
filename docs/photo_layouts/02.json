@@ -1,0 +1,14 @@
+{
+  "camera": {"anchor": "tray", "bbox_norm": [0.06, 0.12, 0.94, 0.86], "elevation_deg": 70, "fovy": 33},
+  "items": [
+    {"asset_id": "shape:box:1.4x1.1x0.06", "name": "table", "dynamic": false, "pos": [0, 0, 0.7], "rgba": [0.39, 0.24, 0.15, 1], "material_crop": [0.001, 0.05, 0.044, 0.88]},
+    {"asset_id": "shape:box:0.58x0.295x0.016", "name": "tray", "mass_kg": 0.75, "support": "table", "surface_xy": [0, 0], "rgba": [0.95, 0.94, 0.9, 1]},
+    {"asset_id": "shape:box:0.19x0.2x0.005", "name": "napkin_0", "mass_kg": 0.025, "support": "tray", "surface_xy": [-0.142, 0], "rgba": [0.065, 0.055, 0.064, 1]},
+    {"asset_id": "kd_bowl_01", "name": "bowl_0", "scale": 0.89, "mass_kg": 0.25, "support": "napkin_0", "surface_xy": [0, 0], "rgba": [0.95, 0.94, 0.9, 1]},
+    {"asset_id": "shape:box:0.19x0.2x0.005", "name": "napkin_1", "mass_kg": 0.025, "support": "tray", "surface_xy": [0.126, 0], "rgba": [0.065, 0.055, 0.064, 1]},
+    {"asset_id": "kd_bowl_01", "name": "bowl_1", "scale": 1.04, "mass_kg": 0.25, "support": "napkin_1", "surface_xy": [0, 0], "rgba": [0.95, 0.94, 0.9, 1]},
+    {"asset_id": "shape:ellipsoid:0.091x0.084x0.076", "name": "icecream", "relation": "inside", "support": "bowl_0", "surface_xy": [-0.004, 0], "rgba": [1, 0.88, 0.61, 1], "material_crop": [0.207, 0.257, 0.286, 0.36]},
+    {"asset_id": "shape:cylinder:0.128x0.128x0.036", "name": "crumble", "relation": "inside", "support": "bowl_1", "surface_xy": [0, 0], "rgba": [0.75, 0.43, 0.11, 1], "material_crop": [0.625, 0.303, 0.757, 0.46]},
+    {"asset_id": "shape:ellipsoid:0.033x0.038x0.028", "name": "fruit", "support": "crumble", "surface_xy": [0.023, -0.022], "rgba": [1, 0.39, 0.03, 1]}
+  ]
+}

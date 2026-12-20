@@ -238,6 +238,8 @@ def evaluate_scene_plausibility(
     verification: VerificationReport = verify_mujoco_xml(
         xml,
         settle_steps=settle_steps,
+        allow_static=expected_min_dynamic == 0,
+        penetration_tol_m=collision_tol_m,
         render=render_dir is not None,
         render_dir=render_dir,
     )
@@ -274,13 +276,10 @@ def evaluate_scene_plausibility(
     init_pen = verification.initial_max_penetration_m if verification.compiled else (
         max((p.penetration_m for p in obb_collisions), default=0.0)
     )
-    # Prefer MuJoCo's exact t=0 contact penetration when compiled (exact for cylinders/spheres/meshes),
-    # supplemented by OBB collisions between static distinct fixtures (which MuJoCo static-static skips).
-    static_fixture_collisions = [
-        p for p in obb_collisions if not bodies[p.body_a].dynamic and not bodies[p.body_b].dynamic
-    ]
+    # OBB intersections are only candidates; concave vessel mounts may overlap in projection.
     if verification.compiled:
-        has_direct_collision = (init_pen > collision_tol_m) or bool(static_fixture_collisions)
+        init_pen = max(init_pen, max((p["penetration_m"] for p in verification.static_overlaps), default=0.0))
+        has_direct_collision = (init_pen > collision_tol_m) or bool(verification.static_overlaps)
     else:
         has_direct_collision = bool(obb_collisions)
 

@@ -1,0 +1,23 @@
+{
+  "camera": {"anchor": "main_plate", "bbox_norm": [0.27, 0.47, 0.8, 0.95], "elevation_deg": 52, "fovy": 33},
+  "items": [
+    {"asset_id": "shape:box:1.4x1.1x0.06", "name": "table", "dynamic": false, "pos": [0, 0, 0.7], "rgba": [0.9, 0.87, 0.8, 1]},
+    {"asset_id": "kd_plate_01", "name": "main_plate", "scale": 1.26, "support": "table", "surface_xy": [0, 0], "rgba": [0.74, 0.57, 0.43, 1]},
+    {"asset_id": "kd_plate_01", "name": "saucer", "scale": 0.66, "support": "table", "surface_xy": [-0.18, 0.182], "rgba": [0.56, 0.83, 0.83, 1]},
+    {"asset_id": "kd_mug_01", "name": "mug", "relation": "inside", "yaw_deg": 161, "support": "saucer", "surface_xy": [0, 0], "rgba": [0.25, 0.69, 0.72, 1]},
+    {"asset_id": "wooden_spoon_basic", "name": "spoon", "yaw_deg": 24, "scale": 0.65, "support": "table", "surface_xy": [-0.236, 0.088], "rgba": [0.62, 0.62, 0.63, 1]},
+    {"asset_id": "shape:box:0.079x0.18x0.006", "name": "napkin", "yaw_deg": -8, "support": "table", "surface_xy": [-0.199, -0.068], "rgba": [0.95, 0.94, 0.9, 1]},
+    {"asset_id": "knife_001", "name": "knife", "scale": 0.75, "yaw_deg": 82, "support": "napkin", "surface_xy": [-0.014, 0], "rgba": [0.62, 0.62, 0.63, 1]},
+    {"asset_id": "shape:box:0.013x0.152x0.01", "name": "fork", "yaw_deg": -8, "support": "napkin", "surface_xy": [0.014, 0], "rgba": [0.62, 0.62, 0.63, 1]},
+    {"asset_id": "shape:box:0.178x0.075x0.192", "name": "holder", "support": "table", "surface_xy": [0.119, 0.24], "rgba": [0.95, 0.94, 0.9, 1], "material_crop": [0.672, 0.032, 0.91, 0.316]},
+    {"asset_id": "kd_bowl_01", "name": "sauce0", "scale": 0.243, "relation": "inside", "mass_kg": 0.025, "support": "main_plate", "surface_xy": [-0.064, 0.052], "rgba": [0.065, 0.055, 0.064, 1]},
+    {"asset_id": "kd_bowl_01", "name": "sauce1", "scale": 0.243, "relation": "inside", "mass_kg": 0.025, "support": "main_plate", "surface_xy": [-0.064, 0], "rgba": [0.065, 0.055, 0.064, 1]},
+    {"asset_id": "kd_bowl_01", "name": "sauce2", "scale": 0.243, "relation": "inside", "mass_kg": 0.025, "support": "main_plate", "surface_xy": [-0.064, -0.052], "rgba": [0.065, 0.055, 0.064, 1]},
+    {"asset_id": "shape:box:0.084x0.048x0.014", "name": "bacon", "relation": "inside", "yaw_deg": -7, "support": "main_plate", "surface_xy": [0.021, -0.048], "rgba": [0.75, 0.22, 0.12, 1], "material_crop": [0.46, 0.811, 0.54, 0.85]},
+    {"asset_id": "shape:ellipsoid:0.058x0.046x0.034", "name": "egg", "relation": "inside", "yaw_deg": 10, "support": "main_plate", "surface_xy": [0.045, 0.05], "rgba": [0.95, 0.94, 0.9, 1], "material_crop": [0.49, 0.5, 0.56, 0.54]},
+    {"asset_id": "shape:ellipsoid:0.045x0.043x0.03", "name": "toast", "relation": "inside", "yaw_deg": 2, "support": "main_plate", "surface_xy": [-0.009, 0.05], "rgba": [0.96, 0.86, 0.65, 1]},
+    {"asset_id": "shape:ellipsoid:0.026x0.027x0.023", "name": "tomato", "relation": "inside", "yaw_deg": 0, "support": "main_plate", "surface_xy": [-0.009, 0.008], "rgba": [0.76, 0.07, 0.03, 1]},
+    {"asset_id": "shape:ellipsoid:0.096x0.051x0.024", "name": "hashbrown", "yaw_deg": 19, "support": "bacon", "surface_xy": [0, 0], "rgba": [0.88, 0.44, 0.12, 1], "material_crop": [0.528, 0.708, 0.643, 0.765]},
+    {"asset_id": "shape:cylinder:0.069x0.069x0.094", "name": "coffee", "relation": "inside", "mass_kg": 0.16, "support": "mug", "surface_xy": [0, 0], "rgba": [0.49, 0.28, 0.15, 1], "material_crop": [0.184, 0.345, 0.298, 0.387]}
+  ]
+}

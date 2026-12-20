@@ -29,14 +29,37 @@ _MUJOCO_AVAILABLE_CACHE: bool | None = None
 _MUJOCO_IMPORT_ERROR: str = ""
 
 
+_MUJOCO_MIN_VERSION: tuple[int, int] = (3, 3)
+
+
+def _mujoco_version_tuple(version_str: str) -> tuple[int, int] | None:
+    parts = version_str.strip().split(".")
+    if len(parts) < 2:
+        return None
+    nums: list[int] = []
+    for part in parts[:2]:
+        digits = "".join(ch for idx, ch in enumerate(part) if ch.isdigit() and part[: idx + 1].isdigit())
+        if not digits:
+            return None
+        nums.append(int(digits))
+    return nums[0], nums[1]
+
+
 def is_mujoco_available() -> bool:
-    """Return True iff `mujoco` and `numpy` can both be imported and initialized cleanly."""
+    """Return True iff `mujoco>=3.3` and `numpy` can both be imported and initialized cleanly."""
     global _MUJOCO_AVAILABLE_CACHE, _MUJOCO_IMPORT_ERROR
     if _MUJOCO_AVAILABLE_CACHE is not None:
         return _MUJOCO_AVAILABLE_CACHE
     try:
         _configure_headless_gl_env()
-        importlib.import_module("mujoco")
+        mj = importlib.import_module("mujoco")
+        ver_raw = str(getattr(mj, "__version__", ""))
+        ver = _mujoco_version_tuple(ver_raw)
+        if ver is None or ver < _MUJOCO_MIN_VERSION:
+            raise RuntimeError(
+                f"mujoco>={_MUJOCO_MIN_VERSION[0]}.{_MUJOCO_MIN_VERSION[1]} is required, "
+                f"found {ver_raw!r}"
+            )
         importlib.import_module("numpy")
         _MUJOCO_AVAILABLE_CACHE = True
         _MUJOCO_IMPORT_ERROR = ""
@@ -145,6 +168,10 @@ class VerificationReport:
     sim_time_s: float = 0.0
     finite_state: bool = False
     solver_warnings: list[str] = field(default_factory=list)
+    contact_pairs: list[tuple[str, str]] = field(default_factory=list)
+    support_pairs: list[tuple[str, str]] = field(default_factory=list)
+    static_overlaps: list[dict[str, Any]] = field(default_factory=list)
+    physics_review_version: int = 2
     initial_contact_count: int = 0
     initial_max_penetration_m: float = 0.0
     final_max_penetration_m: float = 0.0
@@ -155,6 +182,9 @@ class VerificationReport:
     renders: list[dict[str, Any]] = field(default_factory=list)
     render_error: str | None = None
     settled_stable: bool = False
+    failure_reasons: list[str] = field(default_factory=list)
+    free_body_names: list[str] = field(default_factory=list)
+    training_eligible: bool = False
     score: float = 0.0
 
     def to_dict(self, *, include_base64: bool = False) -> dict[str, Any]:
@@ -263,15 +293,67 @@ def _max_penetration(data: Any) -> float:
     return worst
 
 
+def _fixture_overlaps(mj, model, data, np, tolerance):
+    """Check independent welded fixtures, not a fixture's own legs or visual shells."""
+    bodies = model.geom_bodyid
+    active = (model.geom_contype | model.geom_conaffinity) != 0
+    ids = np.flatnonzero(active & (model.body_weldid[bodies] == 0))
+    roots = model.body_rootid[bodies[ids]]
+    if len(set(roots)) < 2:
+        return []
+    overlaps = {}
+    for i, g in enumerate(ids):
+        others = ids[i+1:][roots[i+1:] != roots[i]]
+        if not len(others):
+            continue
+        # Bounding spheres are conservative; only a signed geom distance is evidence.
+        delta = data.geom_xpos[others] - data.geom_xpos[g]
+        radii = model.geom_rbound[others] + model.geom_rbound[g]
+        nearby = (np.sum(delta*delta, axis=1) <= radii*radii) | (model.geom_rbound[others] == 0)
+        if model.geom_rbound[g] != 0:
+            others = others[nearby]
+        for h in others:
+            if not ((model.geom_contype[g] & model.geom_conaffinity[h]) or
+                    (model.geom_contype[h] & model.geom_conaffinity[g])):
+                continue
+            depth = -float(mj.mj_geomDistance(model, data, g, h, 0.01, None))
+            if depth > tolerance:
+                pair = tuple(sorted(model.body(bodies[k]).name or f'body_{bodies[k]}' for k in (g,h)))
+                overlaps[pair] = max(depth, overlaps.get(pair, 0.0))
+    return [dict(bodies=list(pair), penetration_m=round(depth, 6))
+            for pair,depth in sorted(overlaps.items(),key=lambda x:-x[1])]
+
+
+def _loaded_contacts(mj, model, data, np):
+    """Return active pairs and directed (load, support) contacts for one solver sample."""
+    contacts, supports = set(), set()
+    force = np.zeros(6)
+    for index,c in enumerate(data.contact):
+        if c.efc_address < 0 or min(c.geom) < 0:
+            continue
+        mj.mj_contactForce(model, data, index, force)
+        if force[0] <= 1e-7:
+            continue
+        a,b = (model.body(i).name or f'body_{i}' for i in model.geom_bodyid[c.geom])
+        contacts.add(tuple(sorted((a,b))))
+        # Contact frame normal points from the first geom toward the second.
+        if abs(c.frame[2]) > 0.15:
+            supports.add((b,a) if c.frame[2] > 0 else (a,b))
+    return contacts, supports
+
+
 def verify_mujoco_xml(
     xml: str,
     *,
+    allow_static: bool = False,
+    required_dynamic: tuple[str, ...] = (),
+    required_supports: tuple[tuple[str, str], ...] = (),
     settle_steps: int = 150,
     render: bool = True,
     render_dir: str | Path | None = None,
     width: int = 512,
     height: int = 384,
-    penetration_tol_m: float = 0.015,
+    penetration_tol_m: float = 0.005,
     displacement_tol_m: float = 0.08,
     speed_tol_mps: float = 0.05,
 ) -> VerificationReport:
@@ -316,9 +398,21 @@ def verify_mujoco_xml(
     init_contacts = int(data.ncon)
     init_penetration = _max_penetration(data)
 
-    for _ in range(max(0, int(settle_steps))):
+    static_overlaps = _fixture_overlaps(mujoco, model, data, np, penetration_tol_m)
+    from collections import Counter
+    touched, supported = Counter(), Counter()
+    steps = max(0, int(settle_steps))
+    window = min(8, steps)
+    for i in range(steps):
         mujoco.mj_step(model, data)
+        if i >= steps - window:
+            contact_set, support_set = _loaded_contacts(mujoco, model, data, np)
+            touched.update(contact_set)
+            supported.update(support_set)
     mujoco.mj_forward(model, data)
+    min_samples = max(1, math.ceil(window / 2))
+    contacts = sorted(pair for pair,count in touched.items() if count >= min_samples)
+    supports = sorted(pair for pair,count in supported.items() if count >= min_samples)
 
     finite = bool(np.isfinite(data.qpos).all() and np.isfinite(data.qvel).all())
     warnings = [
@@ -394,14 +488,44 @@ def verify_mujoco_xml(
                 render_error = f"{type(exc).__name__}: {exc}"
 
     pen_ok = init_penetration <= penetration_tol_m and final_penetration <= penetration_tol_m
-    stable = (
-        finite
-        and not warnings
-        and not fallen
-        and pen_ok
-        and max_disp <= displacement_tol_m
-        and max_speed <= speed_tol_mps
-    )
+    names = [name for _, name in free_bodies]
+    failures = []
+    if static_overlaps:
+        failures.append('static_interpenetration')
+    for child, parent in required_supports:
+        if (child, parent) not in supports:
+            failures.append(f'unconfirmed_support: {child} -> {parent}')
+    if not names and not allow_static:
+        failures.append('no_free_bodies: restore <freejoint/> on movable objects')
+    for name in sorted(set(required_dynamic) - set(names)):
+        failures.append(f'missing_free_body: {name}')
+    if settle_steps <= 0:
+        failures.append("preview_only")
+    elif names and data.time < 0.1:
+        failures.append("simulation_too_short")
+    if names:
+        flags = int(model.opt.disableflags)
+        bits = mujoco.mjtDisableBit
+        if model.opt.gravity[2] >= 0 or flags & int(bits.mjDSBL_GRAVITY):
+            failures.append('gravity_disabled')
+        if flags & (int(bits.mjDSBL_CONTACT) | int(bits.mjDSBL_CONSTRAINT)):
+            failures.append('contacts_disabled')
+        active = (model.geom_contype | model.geom_conaffinity) != 0
+        collidable = set(model.body_weldid[model.geom_bodyid[active]])
+        for bid, name in free_bodies:
+            if bid not in collidable:
+                failures.append(f'no_collision_geometry: {name}')
+            if model.body_gravcomp[bid] >= 1:
+                failures.append(f'gravity_compensated: {name}')
+    if not finite or warnings:
+        failures.append('invalid_simulation')
+    if fallen:
+        failures.append('fallen')
+    if not pen_ok:
+        failures.append('penetration')
+    if max_disp > displacement_tol_m or max_speed > speed_tol_mps:
+        failures.append('unstable_motion')
+    stable = not failures
 
     # Objective, transparent verifiable score in [0.0, 1.0] for RL / SFT trace filtering.
     score = 0.25  # compiled
@@ -414,6 +538,10 @@ def verify_mujoco_xml(
     if max_disp <= displacement_tol_m and max_speed <= speed_tol_mps:
         score += 0.20
 
+    if not names or settle_steps <= 0:
+        score = min(score, 0.25)
+    elif not stable:
+        score = min(score, 0.75)
     return VerificationReport(
         compiled=True,
         xml_sha256=xml_sha,
@@ -423,6 +551,9 @@ def verify_mujoco_xml(
         sim_time_s=round(float(data.time), 6),
         finite_state=finite,
         solver_warnings=warnings,
+        contact_pairs=contacts,
+        support_pairs=supports,
+        static_overlaps=static_overlaps,
         initial_contact_count=init_contacts,
         initial_max_penetration_m=round(init_penetration, 6),
         final_max_penetration_m=round(final_penetration, 6),
@@ -433,6 +564,9 @@ def verify_mujoco_xml(
         renders=renders,
         render_error=render_error,
         settled_stable=stable,
+        failure_reasons=failures,
+        free_body_names=names,
+        training_eligible=stable and bool(names) and settle_steps >= 150 and data.time >= 0.1,
         score=round(score, 4),
     )
 

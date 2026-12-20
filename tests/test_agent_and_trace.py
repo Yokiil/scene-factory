@@ -157,3 +157,119 @@ def test_naked_agent_runs_with_zero_cordis_plugins(tmp_path: Path) -> None:
     result = agent.run("table and mug", output_dir=tmp_path / "naked")
     assert result.verification.settled_stable is True
     assert result.trace.cordis_plugins == []
+
+
+def test_declared_movable_static_replacement_and_stale_cleanup() -> None:
+    from scene_factory.core.tools import SceneToolbox
+    from scene_factory.core.verifier import is_mujoco_available
+
+    tb = SceneToolbox()
+    ws = tb.workspace
+
+    # Path 1: accidentally inserting a static table with default dynamic=True, then replacing with dynamic=False
+    r1, _ = tb.execute(
+        "insert_asset",
+        {"asset_id": "kd_table_01", "name": "table_1", "support": "floor", "dynamic": True},
+    )
+    assert r1["ok"] is True and "table_1" in ws.declared_movable
+
+    r2, _ = tb.execute(
+        "insert_asset",
+        {"asset_id": "kd_table_01", "name": "table_1", "support": "floor", "dynamic": False},
+    )
+    assert r2["ok"] is True and "table_1" not in ws.declared_movable
+
+    # Insert a movable mug on table_1
+    r3, _ = tb.execute(
+        "insert_asset",
+        {"asset_id": "kd_mug_01", "name": "mug_1", "support": "table_1", "dynamic": True},
+    )
+    assert r3["ok"] is True and "mug_1" in ws.declared_movable
+
+    # Anti-cheat check: stripping <freejoint .../> via edit_xml keeps mug_1 in required_dynamic
+    import re
+
+    fj_match = re.search(r"<freejoint\b[^>]*/>", ws.xml)
+    assert fj_match is not None
+    frozen_res, _ = tb.execute("edit_xml", {"old_text": fj_match.group(0), "new_text": ""})
+    assert frozen_res["ok"] is True
+    assert "mug_1" in ws.physics_contract()["required_dynamic"]
+    if is_mujoco_available():
+        ver_cheat, _ = tb.execute("verify_xml", {"settle_steps": 60, "render": False})
+        assert ver_cheat["verification"]["settled_stable"] is False
+        assert any("missing_free_body: mug_1" in f for f in ver_cheat["verification"]["failure_reasons"])
+
+    # Path 2: renaming mug_1 -> mug_2 via edit_xml leaves stale mug_1 in declared_movable until removed via edit_object
+    assert tb.execute("edit_xml", {"old_text": 'name="mug_1"', "new_text": 'name="mug_2"'})[0]["ok"]
+    assert "mug_1" in ws.declared_movable
+
+    # Moving a body no longer in <worldbody> must fail, and completely unknown names must fail
+    assert tb.execute("edit_object", {"name": "mug_1", "action": "move", "delta_m": [0.01, 0, 0]})[0]["ok"] is False
+    assert tb.execute("edit_object", {"name": "ghost_body", "action": "remove"})[0]["ok"] is False
+
+    # Removing stale mug_1 via edit_object cleanly unregisters it from workspace state
+    rem_stale, _ = tb.execute("edit_object", {"name": "mug_1", "action": "remove"})
+    assert rem_stale["ok"] is True and rem_stale["affected"] == ["mug_1"]
+    assert "mug_1" not in ws.declared_movable
+
+
+def test_insert_asset_top_level_schema_and_single_item_settle_rollback(monkeypatch) -> None:
+    from scene_factory.core import tools as tools_mod
+    from scene_factory.core.tools import TOOL_SCHEMAS, SceneToolbox
+
+    insert_schema = next(s["function"] for s in TOOL_SCHEMAS if s["function"]["name"] == "insert_asset")
+    top_props = insert_schema["parameters"]["properties"]
+    item_props = top_props["items"]["items"]["properties"]
+    assert "material_crop" in top_props and "material_crop" in item_props
+    assert "rgba" in top_props and "rgba" in item_props
+
+    tb = SceneToolbox()
+    ws = tb.workspace
+    ok_single, _ = tb.execute(
+        "insert_asset",
+        {
+            "asset_id": "shape:box:0.20x0.20x0.02",
+            "name": "coaster",
+            "support": "floor",
+            "dynamic": False,
+            "rgba": [0.8, 0.6, 0.4, 1.0],
+            "material_crop": [0.1, 0.1, 0.5, 0.5],
+        },
+    )
+    assert ok_single["ok"] is True
+    assert ws.material_crops["coaster"] == (0.1, 0.1, 0.5, 0.5)
+
+    snap_xml = ws.xml
+    monkeypatch.setattr(
+        tools_mod,
+        "settle_xml_poses",
+        lambda xml, **_kw: (
+            xml,
+            {
+                "ok": True,
+                "settled_count": 0,
+                "steps_run": 100,
+                "max_displacement_m": 0.4,
+                "final_max_penetration_m": 0.0,
+                "rolled_back_falls": ["unstable_berry"],
+                "bodies": [],
+            },
+        ),
+    )
+    bad_settle, _ = tb.execute(
+        "insert_asset",
+        {
+            "asset_id": "shape:ellipsoid:0.03x0.03x0.03",
+            "name": "unstable_berry",
+            "support": "coaster",
+            "settle": True,
+            "material_crop": [0.2, 0.2, 0.4, 0.4],
+        },
+    )
+    assert bad_settle["ok"] is False
+    assert bad_settle["rolled_back"] is True
+    assert ws.xml == snap_xml
+    assert "unstable_berry" not in ws.declared_movable
+    assert "unstable_berry" not in ws.body_assets
+    assert "unstable_berry" not in ws.material_crops
+    assert "unstable_berry" not in ws.body_supports

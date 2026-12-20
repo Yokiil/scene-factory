@@ -19,6 +19,7 @@ from ..cordis.kernel import CordisContext
 from .assets import AssetCatalog
 from .llm import ChatModel, image_to_data_url
 from .mjcf import write_xml_atomic
+from .photo import photo_base, photo_package, reference_size
 from .randomizer import RandomizedVariant, randomize_xml
 from .tools import NAKED_EDIT_TOOLS, SceneToolbox, SceneWorkspace
 from .trace import AgentTrace, describe_image_file
@@ -30,15 +31,11 @@ You are SceneFactory, an autonomous 3D physical scene authoring agent whose goal
 a clean, high-fidelity, physically stable MuJoCo MJCF XML scene matching the user's text and \
 optional reference image(s).
 
-You have full agency over how to construct the scene:
-- Use `search_assets` and `insert_asset` whenever local multi-part assets fit well.
-- When placing multiple assets, pass `items: [...]` to `insert_asset` (ordered from floor furniture to containers/boards to items inside/stacked on them) so you assemble the layout in 1-2 turns.
-- For items inside concave plates/bowls/pans, set `relation="pack_inside"` (or `"inside"`), `relation="stack_on"` for vertical object-on-object stacking, or `relation="lean_on"` for utensils/items leaning at an angle against a bowl rim or board edge, and call `settle_scene` (or `settle=True`) to bake natural 6-DoF resting equilibrium.
-- When a reference image contains small clustered or stacked food/utensils inside a plate, bowl, or tray, call `inspect_image_crop` on that container's `[x_min, y_min, x_max, y_max]` region to inspect a zoomed close-up with a `surface_uv` ruler grid.
-- Use `write_xml` or `edit_xml` freely to author custom geometry, layouts, materials, lighting, and cameras.
-- Call `verify_xml` to test compilation, settling stability, and visually inspect the rendered views.
-- If MuJoCo reports compile errors, penetration, falls, or visual mismatch with the request/image, \
-diagnose the cause and refine the XML yourself before finishing.
+You have full agency over how to construct and refine the scene:
+- Use `search_assets` and `insert_asset` (including batch `items: [...]` and `shape:...` primitives for uncataloged objects) when building object layouts, and `edit_object`, `configure_camera`, `settle_scene`, or `inspect_image_crop` as needed.
+- Use `write_xml` or `edit_xml` freely for custom geometry, materials, and lighting.
+- Keep movable objects dynamic (`<freejoint/>`); do not freeze movable objects into static bodies to pass verification.
+- Call `verify_xml` to check compilation, settling stability, and rendered views, diagnosing and fixing any errors, penetrations, falls, or visual mismatches yourself.
 - When you are satisfied with the verified XML, reply concisely summarizing the final scene."""
 
 _NAKED_SYSTEM_PROMPT = """\
@@ -104,15 +101,21 @@ class SceneAgent:
         randomize_count: int = 0,
         seed: int = 42,
         verify_final: bool = True,
+        allow_static: bool = False,
+        required_dynamic: Sequence[str] = (),
     ) -> AgentResult:
         out_dir = Path(output_dir).resolve() if output_dir else None
         if out_dir:
             out_dir.mkdir(parents=True, exist_ok=True)
 
         workspace = SceneWorkspace(
+            allow_static=allow_static,
+            required_dynamic=tuple(required_dynamic),
             render_root=(out_dir / "renders") if out_dir else None,
             reference_images=tuple(Path(p) for p in images),
         )
+        if images:
+            workspace.xml = photo_base()
         toolbox = SceneToolbox(
             catalog=self.catalog,
             workspace=workspace,
@@ -279,13 +282,18 @@ class SceneAgent:
                 xml_sha256=xml_sha,
                 error="Agent finished without writing any MuJoCo XML",
             )
-        elif verify_final and (verification is None or verification.xml_sha256 != xml_sha):
+        elif verify_final and (
+            verification is None or verification.xml_sha256 != xml_sha
+            or verification.settle_steps < 150 or (images and not verification.renders)
+        ):
             verification = verify_mujoco_xml(
                 xml,
+                **workspace.physics_contract(),
                 render=True,
                 render_dir=(out_dir / "renders" / "final") if out_dir else None,
+                **reference_size(workspace.reference_images),
             )
-        if verification is None:
+        if verification is None or verification.xml_sha256 != xml_sha:
             verification = VerificationReport(compiled=False, xml_sha256=xml_sha)
 
         variants = list(workspace.variants)
@@ -308,6 +316,9 @@ class SceneAgent:
                 for var in variants:
                     write_xml_atomic(vdir / f"variant_{var.index:03d}_seed{var.seed}.xml", var.xml)
             trace.save(out_dir / "trace.json")
+            if images and xml and verify_final:
+                workspace.xml = xml
+                photo_package(workspace, verification, out_dir)
 
         return AgentResult(
             xml=xml,
