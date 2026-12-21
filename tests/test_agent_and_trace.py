@@ -273,3 +273,151 @@ def test_insert_asset_top_level_schema_and_single_item_settle_rollback(monkeypat
     assert "unstable_berry" not in ws.body_assets
     assert "unstable_berry" not in ws.material_crops
     assert "unstable_berry" not in ws.body_supports
+
+
+def test_edit_object_replace_bowl_preserves_contents_without_duplicates() -> None:
+    import xml.etree.ElementTree as ET
+    from scene_factory.core.tools import SceneToolbox
+    from scene_factory.core.verifier import (
+        is_mujoco_available,
+        verify_lift_separation,
+        verify_mujoco_xml,
+    )
+
+    tb = SceneToolbox()
+    ws = tb.workspace
+    use_settle = is_mujoco_available()
+
+    init_res, _ = tb.execute(
+        "insert_asset",
+        {
+            "settle": use_settle,
+            "items": [
+                {"asset_id": "shape:box:1.2x1.0x0.06", "name": "table", "pos": [0, 0, 0.7], "dynamic": False},
+                {"asset_id": "shape:box:0.58x0.295x0.016", "name": "tray", "mass_kg": 0.75, "support": "table"},
+                {
+                    "asset_id": "bowl_001",
+                    "name": "bowl_0",
+                    "support": "tray",
+                    "surface_xy": [-0.14, 0.0],
+                },
+                {
+                    "asset_id": "kd_bowl_01",
+                    "name": "bowl_1",
+                    "scale": 1.04,
+                    "support": "tray",
+                    "surface_xy": [0.13, 0.0],
+                },
+                {
+                    "asset_id": "shape:ellipsoid:0.085x0.08x0.065",
+                    "name": "icecream",
+                    "relation": "inside",
+                    "support": "bowl_0",
+                },
+                {
+                    "asset_id": "shape:cylinder:0.11x0.11x0.035",
+                    "name": "crumble",
+                    "relation": "inside",
+                    "support": "bowl_1",
+                },
+                {
+                    "asset_id": "shape:ellipsoid:0.032x0.032x0.026",
+                    "name": "fruit",
+                    "support": "crumble",
+                },
+            ],
+        },
+    )
+    assert init_res["ok"] is True
+    pre_replace_xml = ws.xml
+
+    # Invalid replacement asset must roll back atomically
+    bad_rep, _ = tb.execute(
+        "edit_object",
+        {"name": "bowl_0", "action": "replace", "asset_id": "nonexistent_bowl_999"},
+    )
+    assert bad_rep["ok"] is False and bad_rep["rolled_back"] is True
+    assert ws.xml == pre_replace_xml
+
+    # Replace bowl_0 with kd_bowl_01 while preserving icecream inside it and leaving zero duplicate bodies/meshes
+    rep, _ = tb.execute(
+        "edit_object",
+        {
+            "name": "bowl_0",
+            "action": "replace",
+            "asset_id": "kd_bowl_01",
+            "scale": 0.90,
+            "rgba": [0.95, 0.94, 0.9, 1.0],
+            "settle": use_settle,
+        },
+    )
+    assert rep["ok"] is True, rep
+    assert rep["replaced"] == "bowl_0"
+    assert "icecream" in rep["repositioned_children"]
+    assert ws.body_assets["bowl_0"] == ("kd_bowl_01", 0.9)
+
+    root = ET.fromstring(ws.xml)
+    world = root.find("worldbody")
+    assert world is not None
+    body_names = [b.get("name") for b in world.findall("body")]
+    assert body_names.count("bowl_0") == 1
+    assert body_names.count("icecream") == 1
+    assert len(body_names) == 7
+
+    asset_el = root.find("asset")
+    if asset_el is not None:
+        referenced_meshes = {g.get("mesh") for g in world.iter("geom") if g.get("mesh")}
+        defined_meshes = {m.get("name") for m in asset_el.findall("mesh")}
+        assert defined_meshes == referenced_meshes
+
+    if use_settle:
+        vrep = verify_mujoco_xml(ws.xml, settle_steps=180, render=False, **ws.physics_contract())
+        assert vrep.compiled is True
+        assert vrep.settled_stable is True
+        assert vrep.score == 1.0
+        assert ("icecream", "bowl_0") in vrep.support_pairs
+
+        lift = verify_lift_separation(
+            ws.xml,
+            "bowl_0",
+            stationary_bodies=("bowl_1", "tray"),
+            carried_bodies=("icecream",),
+            lift_height_m=0.12,
+            steps=120,
+        )
+        assert lift["passed"] is True, lift
+
+
+def test_draw_bbox_comparison_overlay_pure_stdlib() -> None:
+    from scene_factory.core.image_ops import (
+        decode_image_rgb,
+        draw_bbox_comparison_overlay,
+        encode_rgb_png,
+    )
+
+    base_png = encode_rgb_png(160, 120, bytes([210, 215, 220] * (160 * 120)))
+    overlay_png = draw_bbox_comparison_overlay(
+        base_png,
+        [
+            {
+                "bbox_norm": [0.12, 0.18, 0.48, 0.76],
+                "label": "REF:BOWL_0 (0.94)",
+                "rgb": (40, 220, 120),
+                "dashed": False,
+            },
+            {
+                "bbox_norm": [0.14, 0.20, 0.50, 0.78],
+                "label": "PROJ:BOWL_0 [IOU=0.86]",
+                "rgb": (1.0, 0.45, 0.15),
+                "dashed": True,
+            },
+        ],
+        target_long_side=320,
+    )
+    assert overlay_png[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h, rgb = decode_image_rgb(overlay_png)
+    assert (w, h) == (320, 240)
+    # Verify overlay altered background pixels with box strokes & label pills
+    bg_triplet = bytes([210, 215, 220])
+    diff_pixels = sum(1 for i in range(0, len(rgb), 3) if rgb[i : i + 3] != bg_triplet)
+    assert diff_pixels > 400

@@ -166,7 +166,9 @@ class AssetCatalog:
             asset_id = str(raw["asset_id"])
             bbox = tuple(float(v) for v in raw.get("bbox_m", (0.1, 0.1, 0.1)))
             color = tuple(float(v) for v in raw.get("color", (0.7, 0.7, 0.7)))
-            mass = float(raw.get("mass") if raw.get("mass") is not None else raw.get("mass_kg", 0.5))
+            mass = float(
+                raw.get("mass") if raw.get("mass") is not None else raw.get("mass_kg", 0.5)
+            )
             friction = float(
                 raw.get("friction")
                 if raw.get("friction") is not None
@@ -177,7 +179,9 @@ class AssetCatalog:
             geom_path = src_folder / "geometry.json"
             glb_candidates = sorted(src_folder.glob("*.glb")) if src_folder.is_dir() else []
             geom_sha = ""
-            cavity_meta: dict[str, Any] | None = raw.get("cavity") if isinstance(raw.get("cavity"), dict) else None
+            cavity_meta: dict[str, Any] | None = (
+                raw.get("cavity") if isinstance(raw.get("cavity"), dict) else None
+            )
             if geom_path.is_file():
                 gbytes = geom_path.read_bytes()
                 geom_sha = hashlib.sha256(gbytes).hexdigest()
@@ -217,17 +221,31 @@ class AssetCatalog:
             # Inline dimensions are part of the fragment cache key. No registry writes.
             _, kind, dims = asset_id.split(":")
             xyz = tuple(float(v) for v in dims.split("x"))
-            if kind not in {"box", "ellipsoid", "cylinder"} or len(xyz) != 3 or not all(
-                math.isfinite(x) and 0 < x <= 20 for x in xyz
+            if (
+                kind not in {"box", "ellipsoid", "cylinder"}
+                or len(xyz) != 3
+                or not all(math.isfinite(x) and 0 < x <= 20 for x in xyz)
             ):
-                raise ValueError("Use shape:box|ellipsoid|cylinder:WxDxH with full extents in meters")
+                raise ValueError(
+                    "Use shape:box|ellipsoid|cylinder:WxDxH with full extents in meters"
+                )
             if kind == "cylinder":
                 if not math.isclose(xyz[0], xyz[1], rel_tol=0.02, abs_tol=0.0001):
-                    raise ValueError("cylinder diameters differ by >2%; use equal diameters or a mesh")
+                    raise ValueError(
+                        "cylinder diameters differ by >2%; use equal diameters or a mesh"
+                    )
                 diameter = (xyz[0] + xyz[1]) / 2
                 xyz = (diameter, diameter, xyz[2])
-            return AssetEntry(asset_id, kind, "custom", xyz, max(0.001, math.prod(xyz) * 450),
-                              0.8, primitive=kind, status="proxy")
+            return AssetEntry(
+                asset_id,
+                kind,
+                "custom",
+                xyz,
+                max(0.001, math.prod(xyz) * 450),
+                0.8,
+                primitive=kind,
+                status="proxy",
+            )
         if asset_id not in self._entries:
             raise KeyError(f"unknown asset_id: {asset_id!r}")
         return self._entries[asset_id]
@@ -277,6 +295,183 @@ class AssetCatalog:
         scored.sort(key=lambda item: (-item[0], item[1]))
         return [entry.to_summary() for _, _, entry in scored[: max(1, min(limit, 50))]]
 
+    def source_glb_info(self, asset_id: str) -> tuple[Path, dict[str, Any]] | None:
+        """Return `(source_glb_path, source_manifest)` when a raw `.glb` exists on disk."""
+        if asset_id.startswith("shape:") or asset_id not in self._entries:
+            return None
+        folder = self.assets_dir / "source" / asset_id
+        if not folder.is_dir():
+            return None
+        glbs = sorted(folder.glob("*.glb"))
+        if not glbs:
+            return None
+        manifest: dict[str, Any] = {}
+        src_json = folder / "SOURCE.json"
+        if src_json.is_file():
+            try:
+                manifest = json.loads(src_json.read_text(encoding="utf-8"))
+            except Exception:
+                manifest = {}
+        pref_name = manifest.get("source_geometry")
+        chosen = (
+            folder / str(pref_name)
+            if pref_name and (folder / str(pref_name)).is_file()
+            else glbs[0]
+        )
+        return chosen, manifest
+
+    def rank_candidates(
+        self,
+        query: str = "",
+        *,
+        category: str | None = None,
+        target_bbox_m: Sequence[float] | None = None,
+        require_cavity: bool | None = None,
+        top_k: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Rank up to `top_k` local candidate assets by semantics, 3D aspect, size, mesh fidelity & cavity."""
+        k_lim = max(1, min(int(top_k), 20))
+        terms = [t for t in re.split(r"[\s,;/，、_-]+", query.strip().lower()) if t]
+        expanded: set[str] = set(terms)
+        for zh, aliases in _QUERY_ALIASES.items():
+            if zh in query:
+                expanded.update(aliases)
+        cat_norm = category.strip().lower() if category and category.strip() else None
+        if cat_norm:
+            expanded.add(cat_norm)
+            for zh, aliases in _QUERY_ALIASES.items():
+                if zh in cat_norm:
+                    expanded.update(aliases)
+
+        tgt_dims: tuple[float, float, float] | None = None
+        if target_bbox_m is not None:
+            if len(target_bbox_m) != 3 or not all(
+                math.isfinite(float(v)) and float(v) > 0 for v in target_bbox_m
+            ):
+                raise ValueError("target_bbox_m must be 3 positive finite floats [Wx, Dy, Hz]")
+            tgt_dims = (float(target_bbox_m[0]), float(target_bbox_m[1]), float(target_bbox_m[2]))
+
+        pool = list(self._entries.values())
+        if require_cavity is True:
+            cav_only = [e for e in pool if e.cavity is not None]
+            if cav_only:
+                pool = cav_only
+        elif require_cavity is False:
+            non_cav = [e for e in pool if e.cavity is None]
+            if non_cav:
+                pool = non_cav
+
+        candidates: list[tuple[float, str, dict[str, Any]]] = []
+        for entry in pool:
+            e_cat = entry.category.lower()
+            e_id = entry.asset_id.lower()
+            hay_tokens = set(
+                re.split(
+                    r"[\s,;/，、_-]+",
+                    " ".join(
+                        (entry.asset_id, entry.name, entry.category, " ".join(entry.tags))
+                    ).lower(),
+                )
+            )
+            cat_exact = bool(cat_norm and e_cat == cat_norm)
+            sem_hits = 0.0
+            strong_sem = cat_exact
+            if expanded:
+                for tok in expanded:
+                    if tok == e_id or tok == e_cat:
+                        sem_hits += 3.0
+                        strong_sem = True
+                    elif tok in hay_tokens:
+                        sem_hits += 1.6
+                        strong_sem = True
+                    elif any(
+                        tok in ht or ht in tok
+                        for ht in hay_tokens
+                        if len(ht) >= 3 and len(tok) >= 3
+                    ):
+                        sem_hits += 0.8
+                sem_score = min(1.0, sem_hits / max(2.5, len(expanded) * 1.2))
+            else:
+                sem_score = 1.0 if cat_exact else 0.5
+                strong_sem = True if cat_norm is None else cat_exact
+
+            aspect_err: float | None = None
+            size_rel_err: float | None = None
+            rec_scale = 1.0
+            geom_score = 0.65
+            if tgt_dims is not None:
+                ex0, ex1 = sorted((entry.bbox_m[0], entry.bbox_m[1]))
+                ez = entry.bbox_m[2]
+                tx0, tx1 = sorted((tgt_dims[0], tgt_dims[1]))
+                tz = tgt_dims[2]
+                es = max(ex0 + ex1 + ez, 1e-6)
+                ts = max(tx0 + tx1 + tz, 1e-6)
+                aspect_err = (
+                    abs(ex0 / es - tx0 / ts)
+                    + abs(ex1 / es - tx1 / ts)
+                    + 1.5 * abs(ez / es - tz / ts)
+                )
+                aspect_score = max(0.0, 1.0 - aspect_err / 0.75)
+
+                log_diffs = [
+                    abs(math.log(max(ex0, 1e-5) / max(tx0, 1e-5))),
+                    abs(math.log(max(ex1, 1e-5) / max(tx1, 1e-5))),
+                    abs(math.log(max(ez, 1e-5) / max(tz, 1e-5))),
+                ]
+                mean_log = sum(log_diffs) / 3.0
+                size_score = math.exp(-1.35 * mean_log)
+                size_rel_err = max(
+                    abs(ex0 - tx0) / max(tx0, 1e-5),
+                    abs(ex1 - tx1) / max(tx1, 1e-5),
+                    abs(ez - tz) / max(tz, 1e-5),
+                )
+                rec_scale = round(
+                    (math.prod(tgt_dims) / max(math.prod(entry.bbox_m), 1e-9)) ** (1.0 / 3.0),
+                    4,
+                )
+                geom_score = 0.55 * aspect_score + 0.45 * size_score
+
+            mesh_bonus = 0.18 if entry.has_mesh_geometry else 0.0
+            cav_ok = require_cavity is None or (entry.cavity is not None) == require_cavity
+            cav_bonus = (
+                0.16
+                if (require_cavity is True and entry.cavity is not None)
+                else (0.0 if cav_ok else -0.35)
+            )
+            cat_bonus = 0.32 if cat_exact else (0.0 if cat_norm is None else -0.12)
+
+            total = 0.42 * sem_score + 0.36 * geom_score + mesh_bonus + cav_bonus + cat_bonus
+
+            notes: list[str] = []
+            if cat_norm and not cat_exact:
+                notes.append(f"category substitute ({entry.category!r} for {cat_norm!r})")
+            elif (query.strip() or cat_norm) and not strong_sem:
+                notes.append("no exact semantic match in local catalog; ranked by geometry/cavity")
+            if not entry.has_mesh_geometry:
+                notes.append("primitive proxy without detailed mesh")
+            if not cav_ok:
+                notes.append("cavity requirement mismatch")
+            if aspect_err is not None and aspect_err > 0.24:
+                notes.append(f"aspect ratio differs (aspect_error={aspect_err:.3f})")
+            if size_rel_err is not None and size_rel_err > 0.35:
+                notes.append(
+                    f"size differs by {size_rel_err * 100:.0f}% (recommended scale={rec_scale}x)"
+                )
+
+            item = entry.to_summary()
+            item.update(
+                score=round(total, 4),
+                aspect_error=None if aspect_err is None else round(aspect_err, 4),
+                size_rel_error=None if size_rel_err is None else round(size_rel_err, 4),
+                recommended_scale=rec_scale,
+                approximate_substitute=bool(notes),
+                substitute_note="; ".join(notes),
+            )
+            candidates.append((total, entry.asset_id, item))
+
+        candidates.sort(key=lambda row: (-row[0], row[1]))
+        return [row[2] for row in candidates[:k_lim]]
+
     def load_mesh_parts(self, asset_id: str) -> list[dict[str, Any]] | None:
         """Load verified multi-part geometry (`geometry.json` or on-the-fly `.glb` conversion)."""
         if asset_id.startswith("shape:"):
@@ -303,7 +498,9 @@ class AssetCatalog:
             self._mesh_cache[asset_id] = None
             return None
         entry = self.get(asset_id)
-        col_glbs = sorted((folder / "collision").glob("*.glb")) if (folder / "collision").is_dir() else []
+        col_glbs = (
+            sorted((folder / "collision").glob("*.glb")) if (folder / "collision").is_dir() else []
+        )
         payload, _ = convert_glb_to_geometry(
             glbs[0],
             target_bbox_m=entry.bbox_m,
@@ -380,7 +577,9 @@ class AssetCatalog:
             }
         )
         tmp_src = folder / "SOURCE.json.tmp"
-        tmp_src.write_text(json.dumps(source_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp_src.write_text(
+            json.dumps(source_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
         tmp_src.replace(source_file)
 
         # Upsert into registry.jsonl atomically.
@@ -542,7 +741,9 @@ class AssetCatalog:
         return asset_elems, body, False
 
 
-def _primitive_shape(primitive: str, bbox: tuple[float, float, float]) -> tuple[str, tuple[float, ...]]:
+def _primitive_shape(
+    primitive: str, bbox: tuple[float, float, float]
+) -> tuple[str, tuple[float, ...]]:
     if primitive == "ellipsoid":
         return primitive, tuple(v / 2 for v in bbox)
     if primitive == "sphere":

@@ -18,22 +18,54 @@ from typing import Any, Sequence
 _GLYPHS_5X7: dict[str, tuple[int, ...]] = {
     "0": (0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110),
     "1": (0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110),
+    "2": (0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111),
+    "3": (0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110),
+    "4": (0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010),
     "5": (0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110),
+    "6": (0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110),
+    "7": (0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000),
+    "8": (0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110),
+    "9": (0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100),
     "+": (0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000),
     "-": (0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000),
     "=": (0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000),
     ".": (0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100),
     ",": (0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000),
+    ":": (0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000),
+    "/": (0b00001, 0b00010, 0b00100, 0b00100, 0b01000, 0b10000, 0b00000),
+    "%": (0b11001, 0b11010, 0b00100, 0b00100, 0b01011, 0b10011, 0b00000),
+    "_": (0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111),
     "(": (0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010),
     ")": (0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000),
+    "[": (0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110),
+    "]": (0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110),
     " ": (0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000),
+    "A": (0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
+    "B": (0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110),
+    "C": (0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110),
+    "D": (0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100),
+    "E": (0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111),
+    "F": (0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000),
+    "G": (0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110),
+    "H": (0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
+    "I": (0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110),
+    "J": (0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100),
+    "K": (0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001),
+    "L": (0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111),
+    "M": (0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001),
+    "N": (0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001),
+    "O": (0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110),
+    "P": (0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000),
+    "Q": (0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101),
+    "R": (0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001),
+    "S": (0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110),
+    "T": (0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100),
     "U": (0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110),
     "V": (0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100),
-    "F": (0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000),
-    "A": (0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
-    "R": (0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001),
-    "N": (0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001),
-    "E": (0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111),
+    "W": (0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001),
+    "X": (0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001),
+    "Y": (0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100),
+    "Z": (0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111),
 }
 
 
@@ -404,3 +436,102 @@ def crop_and_annotate_image(
         "crop_px": [px0, py0, px1, py1],
         "bbox_norm": [round(nx0, 4), round(ny0, 4), round(nx1, 4), round(ny1, 4)],
     }
+
+
+def _normalize_rgb_color(raw_rgb: Any, *, default: tuple[int, int, int]) -> tuple[int, int, int]:
+    if not isinstance(raw_rgb, (list, tuple)) or len(raw_rgb) < 3:
+        return default
+    vals = [float(raw_rgb[0]), float(raw_rgb[1]), float(raw_rgb[2])]
+    if all(isinstance(raw_rgb[i], float) for i in range(3)) and max(vals) <= 1.0:
+        return tuple(max(0, min(255, int(round(v * 255.0)))) for v in vals)  # type: ignore[return-value]
+    return tuple(max(0, min(255, int(round(v)))) for v in vals)  # type: ignore[return-value]
+
+
+def draw_bbox_comparison_overlay(
+    image_source: str | Path | bytes,
+    boxes: Sequence[dict[str, Any]],
+    *,
+    target_long_side: int = 720,
+) -> bytes:
+    """Draw normalized 2D bounding boxes (solid or dashed) with 5x7 bitmap labels onto an image.
+
+    Each entry in `boxes` supports:
+    - `bbox_norm`: `[x0, y0, x1, y1]` in normalized `[0, 1]` coordinates;
+    - `label`: optional text label rendered in a dark high-contrast pill;
+    - `rgb`: optional `(r, g, b)` color (`0..255` ints or `0.0..1.0` floats);
+    - `dashed`: optional `bool` (`True` draws dashed outline, `False` draws solid outline).
+    """
+    src_w, src_h, src_rgb = decode_image_rgb(image_source)
+    long_side = max(64, min(2048, int(target_long_side)))
+    if src_w >= src_h:
+        out_w = long_side
+        out_h = max(32, int(round(long_side * src_h / max(1, src_w))))
+    else:
+        out_h = long_side
+        out_w = max(32, int(round(long_side * src_w / max(1, src_h))))
+
+    if out_w == src_w and out_h == src_h:
+        canvas = bytearray(src_rgb)
+    else:
+        canvas = _crop_and_resize_rgb(src_w, src_h, src_rgb, 0, 0, src_w, src_h, out_w, out_h)
+
+    halo = (12, 18, 30)
+    sc = 2 if min(out_w, out_h) >= 420 else 1
+    dash_period = 10 if sc == 2 else 8
+    dash_on = 6 if sc == 2 else 5
+
+    for idx, item in enumerate(boxes):
+        if not isinstance(item, dict):
+            continue
+        raw_box = item.get("bbox_norm")
+        if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+            continue
+        nx0, ny0, nx1, ny1 = (max(0.0, min(1.0, float(v))) for v in raw_box)
+        if nx0 > nx1:
+            nx0, nx1 = nx1, nx0
+        if ny0 > ny1:
+            ny0, ny1 = ny1, ny0
+
+        dashed = bool(item.get("dashed", False))
+        default_col = (255, 190, 64) if dashed else (56, 232, 255)
+        color = _normalize_rgb_color(item.get("rgb"), default=default_col)
+
+        px0 = max(0, min(out_w - 1, int(round(nx0 * (out_w - 1)))))
+        py0 = max(0, min(out_h - 1, int(round(ny0 * (out_h - 1)))))
+        px1 = max(px0, min(out_w - 1, int(round(nx1 * (out_w - 1)))))
+        py1 = max(py0, min(out_h - 1, int(round(ny1 * (out_h - 1)))))
+
+        # Horizontal edges
+        for step, x in enumerate(range(px0, px1 + 1)):
+            if dashed and (step % dash_period) >= dash_on:
+                continue
+            for dy in (-1, 2):
+                _blend_px(canvas, out_w, out_h, x, py0 + dy, halo, 130)
+                _blend_px(canvas, out_w, out_h, x, py1 + dy, halo, 130)
+            for dy in (0, 1):
+                _blend_px(canvas, out_w, out_h, x, py0 + dy, color, 235)
+                _blend_px(canvas, out_w, out_h, x, py1 - dy, color, 235)
+
+        # Vertical edges
+        for step, y in enumerate(range(py0, py1 + 1)):
+            if dashed and (step % dash_period) >= dash_on:
+                continue
+            for dx in (-1, 2):
+                _blend_px(canvas, out_w, out_h, px0 + dx, y, halo, 130)
+                _blend_px(canvas, out_w, out_h, px1 + dx, y, halo, 130)
+            for dx in (0, 1):
+                _blend_px(canvas, out_w, out_h, px0 + dx, y, color, 235)
+                _blend_px(canvas, out_w, out_h, px1 - dx, y, color, 235)
+
+        label = str(item.get("label") or "").strip()
+        if label:
+            pill_h = 11 * sc
+            fg_col = (
+                max(110, color[0]),
+                max(110, color[1]),
+                max(110, color[2]),
+            )
+            ly = py0 - pill_h - 1 if py0 >= pill_h + 2 else min(out_h - pill_h, py0 + 2 + (idx % 2) * (pill_h + 1))
+            _draw_text_pill(canvas, out_w, out_h, px0, ly, label[:36], fg=fg_col, scale=sc)
+
+    return encode_rgb_png(out_w, out_h, canvas)

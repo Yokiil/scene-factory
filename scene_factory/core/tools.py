@@ -40,11 +40,45 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "edit_object",
-            "description": "Move a top-level object and its supported children by delta_m, or remove an unused leaf. Use insert_asset with the SAME name to replace it.",
-            "parameters": {"type": "object", "required": ["name", "action"], "properties": {
-                "name": {"type": "string"}, "action": {"type": "string", "enum": ["move", "remove"]},
-                "delta_m": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
-            }},
+            "description": (
+                "Move a top-level object and its supported children by delta_m, remove an unused leaf, "
+                "or replace an object in-place (`action='replace'`) with a new `asset_id` while preserving "
+                "its parent support, bottom anchor, and any contained/supported child items."
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["name", "action"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "action": {"type": "string", "enum": ["move", "remove", "replace"]},
+                    "delta_m": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 3,
+                        "maxItems": 3,
+                    },
+                    "asset_id": {
+                        "type": "string",
+                        "description": "Replacement library asset_id or `shape:...` spec when `action='replace'`.",
+                    },
+                    "yaw_deg": {"type": "number"},
+                    "scale": {"type": "number"},
+                    "dynamic": {"type": "boolean"},
+                    "settle": {"type": "boolean", "default": True},
+                    "rgba": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                    },
+                    "material_crop": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                    },
+                },
+            },
         },
     },
     {
@@ -1352,14 +1386,231 @@ class SceneToolbox:
             if len(delta) != 3 or not all(map(math.isfinite, delta)):
                 raise ValueError("Expected finite delta_m=[dx,dy,dz]")
             ws.xml, _ = _translate_bodies_in_xml(ws.xml, sorted(group), delta)
+        elif action == "replace":
+            return self._replace_object(target, body, args)
         else:
             raise ValueError("Unknown action")
         ws.modified = True
         return {"ok": True, "affected": sorted(group)}
 
+    def _replace_object(
+        self,
+        target: str,
+        old_body_elem: ET.Element,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        ws = self.workspace
+        new_asset_id = str(args.get("asset_id") or "").strip()
+        if not new_asset_id:
+            raise ValueError("asset_id is required when action='replace'")
+        new_entry = self.catalog.get(new_asset_id)
+
+        crop = tuple(map(float, args.get("material_crop", [])))
+        if crop and (len(crop) != 4 or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)):
+            raise ValueError("Expected material_crop=[left,top,right,bottom] in 0..1")
+        rgba_raw = args.get("rgba")
+        rgba = tuple(float(v) for v in rgba_raw) if rgba_raw is not None else None
+        scale = float(args.get("scale", 1.0))
+
+        prev_sp = analyze_xml_spatial(ws.xml)
+        if target not in prev_sp.bodies:
+            raise ValueError(f"Unknown top-level body {target}")
+        old_b = prev_sp.bodies[target]
+        old_dynamic = old_body_elem.find("freejoint") is not None
+        eff_dynamic = bool(args["dynamic"]) if args.get("dynamic") is not None else old_dynamic
+
+        if args.get("yaw_deg") is not None:
+            eff_yaw = float(args["yaw_deg"])
+        else:
+            ax, _, _ = _mat_cols(old_b.world_rotation)
+            eff_yaw = math.degrees(math.atan2(ax[1], ax[0]))
+
+        # Infer full support graph (combining workspace records + spatial geometry analysis for cold XMLs)
+        eff_supports: dict[str, str] = dict(ws.body_supports)
+        for s_item in prev_sp.supported_bodies:
+            bname = str(s_item["body"])
+            sup_name = str(s_item["supporter"])
+            if bname not in eff_supports and sup_name in prev_sp.bodies and sup_name != "_world_static":
+                eff_supports[bname] = sup_name
+        # Also detect items resting inside `target`'s spatial footprint/cavity
+        for bname, bgeom in prev_sp.bodies.items():
+            if bname in {target, "_world_static"} or not bgeom.dynamic or bname in eff_supports:
+                continue
+            if (
+                old_b.aabb_min[0] - 0.01 <= bgeom.world_center[0] <= old_b.aabb_max[0] + 0.01
+                and old_b.aabb_min[1] - 0.01 <= bgeom.world_center[1] <= old_b.aabb_max[1] + 0.01
+                and old_b.aabb_min[2] - 0.015 <= bgeom.aabb_min[2] <= old_b.aabb_max[2] + 0.03
+            ):
+                eff_supports[bname] = target
+
+        # BFS topological descendants supported directly or indirectly by `target`
+        descendants: list[str] = []
+        frontier = [target]
+        seen_desc = {target}
+        while frontier:
+            cur_p = frontier.pop(0)
+            for ch, sup_p in sorted(eff_supports.items()):
+                if sup_p == cur_p and ch not in seen_desc and ch in prev_sp.bodies:
+                    seen_desc.add(ch)
+                    descendants.append(ch)
+                    frontier.append(ch)
+
+        old_meshes = {g.get("mesh") for g in old_body_elem.iter("geom") if g.get("mesh")}
+
+        # Compute new bottom-anchored Z so the replacement rests cleanly on the same parent support
+        a0, b0, det0, _ = self.fragments.get_or_build(
+            new_asset_id,
+            name=target,
+            pos=(0.0, 0.0, 0.0),
+            yaw_deg=eff_yaw,
+            dynamic=eff_dynamic,
+            scale=scale,
+        )
+        cand_xml0 = merge_fragment(create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True)
+        cand_b0 = analyze_xml_spatial(cand_xml0).bodies.get(target)
+        new_z_min_rel = cand_b0.aabb_min[2] if (cand_b0 is not None and cand_b0.geoms) else -0.5 * new_entry.bbox_m[2] * scale
+
+        old_wx, old_wy = old_b.world_pos[0], old_b.world_pos[1]
+        old_bottom_z = old_b.aabb_min[2]
+        new_pz = old_bottom_z - new_z_min_rel + (0.001 if eff_dynamic else 0.0)
+        new_pos = (old_wx, old_wy, new_pz)
+
+        assets, new_body, detailed, hit = self.fragments.get_or_build(
+            new_asset_id,
+            name=target,
+            pos=new_pos,
+            yaw_deg=eff_yaw,
+            dynamic=eff_dynamic,
+            scale=scale,
+            mass_kg=args.get("mass_kg"),
+            friction=args.get("friction"),
+            rgba=rgba,
+        )
+        merged_xml = merge_fragment(
+            ws.xml,
+            assets,
+            new_body,
+            enable_multiccd=detailed,
+            replace_existing=True,
+        )
+        # Clean up any leftover orphan meshes from the previous body
+        m_root = ET.fromstring(merged_xml)
+        m_world = m_root.find("worldbody")
+        m_asset = m_root.find("asset")
+        if m_world is not None and m_asset is not None and old_meshes:
+            still_used = {g.get("mesh") for g in m_world.iter("geom") if g.get("mesh")}
+            dead_meshes = old_meshes - still_used
+            for mesh_el in list(m_asset.findall("mesh")):
+                if mesh_el.get("name") in dead_meshes:
+                    m_asset.remove(mesh_el)
+            merged_xml = format_xml(m_root)
+
+        # Reposition direct & indirect supported/contained descendants cleanly onto/into the new body
+        if descendants:
+            cur_sp = analyze_xml_spatial(merged_xml)
+            new_tb = cur_sp.bodies[target]
+            new_cav = new_entry.cavity
+            direct_children = [ch for ch in descendants if eff_supports.get(ch) == target]
+            for dch in direct_children:
+                if dch not in cur_sp.bodies:
+                    continue
+                ch_b = cur_sp.bodies[dch]
+                # Collect sub-tree rooted at `dch` (e.g. fruit stacked on crumble inside bowl)
+                sub_group = [dch]
+                sub_q = [dch]
+                while sub_q:
+                    cp = sub_q.pop(0)
+                    for k_ch, k_sup in sorted(eff_supports.items()):
+                        if k_sup == cp and k_ch not in sub_group and k_ch in cur_sp.bodies:
+                            sub_group.append(k_ch)
+                            sub_q.append(k_ch)
+
+                dx_rel = ch_b.world_center[0] - old_b.world_center[0]
+                dy_rel = ch_b.world_center[1] - old_b.world_center[1]
+                if new_cav is not None:
+                    cc_local = (
+                        float(new_cav["center_xy"][0]) * scale,
+                        float(new_cav["center_xy"][1]) * scale,
+                        float(new_cav["well_bottom_z"]) * scale,
+                    )
+                    cav_w = _add(new_tb.world_pos, _mat_vec(new_tb.world_rotation, cc_local))
+                    r_well = float(new_cav["well_radius_m"]) * scale
+                    r_open = float(new_cav["opening_radius_m"]) * scale
+                    z_well_w = cav_w[2]
+                    z_rim_w = new_tb.world_pos[2] + float(new_cav["rim_z"]) * scale
+                    ch_rad = max(ch_b.aabb_half_extents[0], ch_b.aabb_half_extents[1])
+                    max_r = max(0.0, r_open * 0.78 - 0.35 * ch_rad)
+                    cur_r = math.hypot(dx_rel, dy_rel)
+                    if cur_r > max_r and cur_r > 1e-6:
+                        dx_rel *= max_r / cur_r
+                        dy_rel *= max_r / cur_r
+                        cur_r = max_r
+                    if cur_r <= r_well:
+                        surf_z = z_well_w
+                    else:
+                        t_w = min(1.0, (cur_r - r_well) / max(0.004, r_open - r_well))
+                        surf_z = z_well_w + t_w * (z_rim_w - z_well_w)
+                    target_cx = cav_w[0] + dx_rel
+                    target_cy = cav_w[1] + dy_rel
+                    target_bottom_z = surf_z + 0.0025
+                else:
+                    target_cx = new_tb.world_center[0] + dx_rel
+                    target_cy = new_tb.world_center[1] + dy_rel
+                    target_bottom_z = new_tb.aabb_max[2] + 0.002
+
+                shift = (
+                    target_cx - ch_b.world_center[0],
+                    target_cy - ch_b.world_center[1],
+                    target_bottom_z - ch_b.aabb_min[2],
+                )
+                merged_xml, _ = _translate_bodies_in_xml(merged_xml, sub_group, shift)
+
+        ws.xml = merged_xml
+        ws.modified = True
+        if eff_dynamic:
+            ws.declared_movable.add(target)
+        else:
+            ws.declared_movable.discard(target)
+        ws.body_assets[target] = (new_asset_id, scale)
+        ws.material_crops.pop(target, None)
+        if crop and new_asset_id.startswith("shape:"):
+            ws.material_crops[target] = crop
+        for ch in descendants:
+            if ch in eff_supports:
+                ws.body_supports[ch] = eff_supports[ch]
+
+        settle_rep: dict[str, Any] | None = None
+        if bool(args.get("settle", True)):
+            settle_targets = ([target, *descendants] if eff_dynamic else list(descendants))
+            if settle_targets:
+                settled_xml, settle_rep = settle_xml_poses(
+                    ws.xml, steps=300, target_bodies=settle_targets
+                )
+                if settle_rep.get("ok"):
+                    ws.xml = settled_xml
+
+        summary = inspect_xml_summary(ws.xml)
+        payload: dict[str, Any] = {
+            "ok": True,
+            "replaced": target,
+            "asset_id": new_asset_id,
+            "detailed_mesh": detailed,
+            "fragment_cache_hit": hit,
+            "affected": sorted({target, *descendants}),
+            "repositioned_children": descendants,
+            "body_count": summary["body_count"],
+            "xml_sha256": summary["xml_sha256"],
+        }
+        if settle_rep is not None:
+            payload["settle_report"] = settle_rep
+        return payload
+
     def execute(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         ws = self.workspace
-        if name != "insert_asset":
+        is_transactional = name == "insert_asset" or (
+            name == "edit_object" and arguments.get("action") == "replace"
+        )
+        if not is_transactional:
             return self._execute(name, arguments)
         snapshot = (
             ws.xml,
@@ -1371,7 +1622,11 @@ class SceneToolbox:
         )
         result, images = self._execute(name, arguments)
         settle_rep = result.get("settle_report", {})
-        if not result.get("ok") or not settle_rep.get("ok", True) or settle_rep.get("rolled_back_falls"):
+        settle_failed = (
+            not settle_rep.get("ok", True)
+            and not (name == "edit_object" and settle_rep.get("skipped"))
+        )
+        if not result.get("ok") or settle_failed or settle_rep.get("rolled_back_falls"):
             (
                 ws.xml,
                 ws.modified,

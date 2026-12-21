@@ -296,3 +296,214 @@ def test_mujoco_version_guard_and_unified_spatial_probe(monkeypatch: pytest.Monk
     analyze_xml_spatial(sample_xml, crosscheck_mujoco=True)
     assert dll_calls == 1
 
+
+def test_roadmap_physics_boundary_regressions() -> None:
+    require_mujoco()
+    from scene_factory.core.tools import SceneToolbox
+
+    # 1) Mid-air sphere with 0-step preview must be rejected
+    air_sphere_xml = """<mujoco><worldbody>
+      <geom type="plane" size="2 2 0.05"/>
+      <body name="ball" pos="0 0 0.35"><freejoint/><geom type="sphere" size="0.04" mass="0.1"/></body>
+    </worldbody></mujoco>"""
+    r_zero = verify_mujoco_xml(air_sphere_xml, settle_steps=0, render=False)
+    assert r_zero.compiled is True
+    assert r_zero.settled_stable is False
+    assert r_zero.training_eligible is False
+    assert "preview_only" in r_zero.failure_reasons
+    assert r_zero.score < 0.8
+
+    # 2) All-static cup & saucer (0 free bodies) must be rejected by default
+    static_cup_saucer_xml = """<mujoco><worldbody>
+      <geom type="plane" size="2 2 0.05"/>
+      <body name="table" pos="0 0 0.35"><geom type="box" size="0.4 0.4 0.35"/></body>
+      <body name="saucer" pos="0 0 0.71"><geom type="cylinder" size="0.08 0.01"/></body>
+      <body name="cup" pos="0 0 0.77"><geom type="cylinder" size="0.04 0.05"/></body>
+    </worldbody></mujoco>"""
+    r_static = verify_mujoco_xml(static_cup_saucer_xml, settle_steps=150, render=False)
+    assert r_static.compiled is True
+    assert r_static.settled_stable is False
+    assert r_static.training_eligible is False
+    assert any("no_free_bodies" in f for f in r_static.failure_reasons)
+    assert r_static.score < 0.8
+
+    # 3) Single unrelated movable decoy while required cup/saucer are frozen must be rejected
+    decoy_xml = static_cup_saucer_xml.replace(
+        "</worldbody>",
+        '<body name="decoy_marble" pos="0.25 0.25 0.721"><freejoint/><geom type="sphere" size="0.02" mass="0.03"/></body></worldbody>',
+    )
+    r_decoy = verify_mujoco_xml(
+        decoy_xml,
+        settle_steps=150,
+        render=False,
+        required_dynamic=("cup", "saucer"),
+    )
+    assert r_decoy.compiled is True
+    assert r_decoy.settled_stable is False
+    assert r_decoy.training_eligible is False
+    assert "missing_free_body: cup" in r_decoy.failure_reasons
+    assert "missing_free_body: saucer" in r_decoy.failure_reasons
+    assert r_decoy.score < 0.8
+
+    # 4) Deep concave bowl with contained food settles cleanly with full score 1.0
+    tb = SceneToolbox()
+    ins, _ = tb.execute(
+        "insert_asset",
+        {
+            "settle": True,
+            "items": [
+                {"asset_id": "shape:box:0.8x0.8x0.05", "name": "table", "pos": [0, 0, 0.4], "dynamic": False},
+                {"asset_id": "kd_bowl_01", "name": "bowl", "support": "table"},
+                {
+                    "asset_id": "shape:ellipsoid:0.08x0.075x0.055",
+                    "name": "dessert",
+                    "support": "bowl",
+                    "relation": "inside",
+                },
+            ],
+        },
+    )
+    assert ins["ok"] is True
+    r_bowl = verify_mujoco_xml(
+        tb.workspace.xml,
+        settle_steps=180,
+        render=False,
+        **tb.workspace.physics_contract(),
+    )
+    assert r_bowl.compiled is True
+    assert r_bowl.settled_stable is True
+    assert r_bowl.training_eligible is True
+    assert r_bowl.score == 1.0
+    assert ("dessert", "bowl") in r_bowl.support_pairs
+
+    # 5) Explicit static task (allow_static=True) passes stability but is never training_eligible
+    r_allow_static = verify_mujoco_xml(
+        static_cup_saucer_xml,
+        settle_steps=150,
+        render=False,
+        allow_static=True,
+    )
+    assert r_allow_static.compiled is True
+    assert r_allow_static.settled_stable is True
+    assert r_allow_static.failure_reasons == []
+    assert r_allow_static.training_eligible is False
+
+
+def test_verify_lift_separation_cup_saucer_and_dual_bowls() -> None:
+    require_mujoco()
+    from scene_factory.core.tools import SceneToolbox
+    from scene_factory.core.verifier import verify_lift_separation
+
+    # A) Valid cup + coffee inside saucer: lifting mug leaves saucer in place and carries coffee
+    tb_cup = SceneToolbox()
+    res_cup, _ = tb_cup.execute(
+        "insert_asset",
+        {
+            "settle": True,
+            "items": [
+                {"asset_id": "shape:box:1.0x1.0x0.06", "name": "table", "pos": [0, 0, 0.7], "dynamic": False},
+                {"asset_id": "kd_plate_01", "name": "saucer", "scale": 0.66, "support": "table"},
+                {"asset_id": "kd_mug_01", "name": "mug", "relation": "inside", "support": "saucer"},
+                {
+                    "asset_id": "shape:cylinder:0.065x0.065x0.08",
+                    "name": "coffee",
+                    "relation": "inside",
+                    "mass_kg": 0.14,
+                    "support": "mug",
+                },
+            ],
+        },
+    )
+    assert res_cup["ok"] is True
+    lift_ok = verify_lift_separation(
+        tb_cup.workspace.xml,
+        "mug",
+        stationary_bodies=("saucer",),
+        carried_bodies=("coffee",),
+        lift_height_m=0.12,
+        steps=120,
+    )
+    assert lift_ok["passed"] is True, lift_ok
+    assert lift_ok["lifted_dz_m"] >= 0.7 * 0.12
+    assert lift_ok["stationary_displacements_m"]["saucer"] < 0.02
+    assert lift_ok["carried_dz_m"]["coffee"] >= 0.5 * 0.12
+    assert lift_ok["failures"] == []
+
+    # B) Hooked / interpenetrating cup & saucer must fail separation check
+    hooked_xml = """<mujoco><worldbody>
+      <geom type="plane" size="2 2 0.05"/>
+      <body name="saucer" pos="0 0 0.03">
+        <freejoint/>
+        <geom name="saucer_base" type="cylinder" pos="0 0 -0.015" size="0.09 0.008" mass="0.12"/>
+        <geom name="saucer_lip_n" type="box" pos="0 0.055 0.025" size="0.04 0.015 0.006" mass="0.03"/>
+        <geom name="saucer_lip_s" type="box" pos="0 -0.055 0.025" size="0.04 0.015 0.006" mass="0.03"/>
+      </body>
+      <body name="mug" pos="0 0 0.045">
+        <freejoint/>
+        <geom name="mug_body" type="cylinder" pos="0 0 0.03" size="0.035 0.04" mass="0.22"/>
+        <geom name="mug_flange" type="box" pos="0 0 -0.005" size="0.03 0.065 0.006" mass="0.04"/>
+      </body>
+    </worldbody></mujoco>"""
+    lift_hooked = verify_lift_separation(
+        hooked_xml,
+        "mug",
+        stationary_bodies=("saucer",),
+        lift_height_m=0.12,
+        steps=120,
+    )
+    assert lift_hooked["passed"] is False
+    assert lift_hooked["failures"]
+
+    # C) Dual bowls on tray: lifting bowl_0 carries icecream while bowl_1 & tray stay stationary
+    tb_bowls = SceneToolbox()
+    res_bowls, _ = tb_bowls.execute(
+        "insert_asset",
+        {
+            "settle": True,
+            "items": [
+                {"asset_id": "shape:box:1.2x1.0x0.06", "name": "table", "pos": [0, 0, 0.7], "dynamic": False},
+                {"asset_id": "shape:box:0.58x0.295x0.016", "name": "tray", "mass_kg": 0.75, "support": "table"},
+                {
+                    "asset_id": "kd_bowl_01",
+                    "name": "bowl_0",
+                    "scale": 0.90,
+                    "support": "tray",
+                    "surface_xy": [-0.14, 0.0],
+                },
+                {
+                    "asset_id": "kd_bowl_01",
+                    "name": "bowl_1",
+                    "scale": 1.02,
+                    "support": "tray",
+                    "surface_xy": [0.13, 0.0],
+                },
+                {
+                    "asset_id": "shape:ellipsoid:0.085x0.08x0.065",
+                    "name": "icecream",
+                    "relation": "inside",
+                    "support": "bowl_0",
+                },
+                {
+                    "asset_id": "shape:cylinder:0.11x0.11x0.035",
+                    "name": "crumble",
+                    "relation": "inside",
+                    "support": "bowl_1",
+                },
+            ],
+        },
+    )
+    assert res_bowls["ok"] is True
+    lift_bowl = verify_lift_separation(
+        tb_bowls.workspace.xml,
+        "bowl_0",
+        stationary_bodies=("bowl_1", "tray"),
+        carried_bodies=("icecream",),
+        lift_height_m=0.12,
+        steps=120,
+    )
+    assert lift_bowl["passed"] is True, lift_bowl
+    assert lift_bowl["lifted_dz_m"] >= 0.7 * 0.12
+    assert lift_bowl["carried_dz_m"]["icecream"] >= 0.5 * 0.12
+    assert lift_bowl["stationary_displacements_m"]["bowl_1"] < 0.02
+    assert lift_bowl["stationary_displacements_m"]["tray"] < 0.02
+

@@ -605,3 +605,147 @@ def test_mug_001_mujoco_settle_and_cavity_support() -> None:
     assert report.score == 1.0
     assert ("ycb_mug", "table") in report.support_pairs
     assert ("spoon", "ycb_mug") in report.support_pairs
+
+
+def test_rank_candidates_top_k_geometry_cavity_and_substitute_flags() -> None:
+    cat = AssetCatalog()
+
+    # 1) Exact category + metric bbox + cavity match ranks `mug_001` #1 with approximate_substitute=False
+    mug_cands = cat.rank_candidates(
+        "马克杯 mug",
+        category="mug",
+        target_bbox_m=(0.117, 0.093, 0.081),
+        require_cavity=True,
+        top_k=3,
+    )
+    assert len(mug_cands) == 3
+    assert mug_cands[0]["asset_id"] == "mug_001"
+    assert mug_cands[0]["approximate_substitute"] is False
+    assert mug_cands[0]["cavity"] is not None
+    assert all(c["category"] == "mug" for c in mug_cands)
+
+    # 2) Flat shallow aspect ratio prioritizes concave plates over deep bowls/mugs
+    plate_cands = cat.rank_candidates(
+        "ceramic plate",
+        target_bbox_m=(0.26, 0.26, 0.027),
+        require_cavity=True,
+        top_k=3,
+    )
+    assert len(plate_cands) == 3
+    assert plate_cands[0]["asset_id"] in {"plate_001", "kd_plate_01"}
+    assert plate_cands[0]["approximate_substitute"] is False
+
+    # 3) Out-of-catalog category ("ramekin") returns cavity substitutes flagged with approximate_substitute=True
+    sub_cands = cat.rank_candidates(
+        "sauce ramekin",
+        category="ramekin",
+        target_bbox_m=(0.065, 0.065, 0.028),
+        require_cavity=True,
+        top_k=3,
+    )
+    assert len(sub_cands) == 3
+    assert all(c["cavity"] is not None for c in sub_cands)
+    assert all(c["approximate_substitute"] is True and c["substitute_note"] for c in sub_cands)
+    assert sub_cands[0]["recommended_scale"] < 0.65
+
+
+def test_textured_source_glb_export_extras_and_roundtrip_consistency(tmp_path: Path) -> None:
+    from conftest import require_mujoco
+    from scene_factory.core.glb import load_glb_visual_scene
+    from scene_factory.core.image_ops import encode_rgb_png
+    from scene_factory.core.preview_glb import export_glb, verify_glb_roundtrip
+
+    require_mujoco()
+    cat = AssetCatalog()
+    tb = SceneToolbox(catalog=cat)
+    res, _ = tb.execute(
+        "insert_asset",
+        {
+            "settle": True,
+            "items": [
+                {
+                    "asset_id": "coffee_table_oak",
+                    "name": "table",
+                    "support": "floor",
+                    "dynamic": False,
+                },
+                {
+                    "asset_id": "mug_001",
+                    "name": "red_mug",
+                    "support": "table",
+                    "surface_uv": [-0.35, 0.10],
+                    "yaw_deg": 35.0,
+                },
+                {
+                    "asset_id": "wooden_spoon_basic",
+                    "name": "spoon",
+                    "support": "red_mug",
+                    "relation": "lean_on",
+                    "surface_uv": [0.85, 0.10],
+                },
+                {
+                    "asset_id": "plate_001",
+                    "name": "main_plate",
+                    "support": "table",
+                    "surface_uv": [0.30, -0.10],
+                    "scale": 1.22,
+                },
+                {
+                    "asset_id": "shape:ellipsoid:0.06x0.05x0.04",
+                    "name": "pastry",
+                    "support": "main_plate",
+                    "relation": "inside",
+                    "surface_uv": [0.0, 0.0],
+                },
+            ],
+        },
+    )
+    assert res["ok"] is True
+
+    swatch = encode_rgb_png(4, 4, bytes([210, 145, 70] * 16))
+    glb_path = tmp_path / "scene_textured.glb"
+    str_body_assets = {k: v[0] for k, v in tb.workspace.body_assets.items()}
+    summary = export_glb(
+        tb.workspace.xml,
+        glb_path,
+        {"pastry": swatch},
+        body_assets=str_body_assets,
+        catalog=cat,
+    )
+    assert summary["nodes"] == 5
+    assert summary["node_object_ids"] == ["table", "red_mug", "spoon", "main_plate", "pastry"]
+    assert set(summary["textured_asset_bodies"]) == {"table", "red_mug", "spoon", "main_plate"}
+    assert summary["proxy_patch_bodies"] == ["pastry"]
+
+    parsed = load_glb_visual_scene(glb_path)
+    assert len(parsed["images"]) >= 4
+    by_id = {nd["extras"]["object_id"]: nd for nd in parsed["nodes_world"]}
+    assert set(by_id) == {"table", "red_mug", "spoon", "main_plate", "pastry"}
+    assert by_id["red_mug"]["extras"]["asset_id"] == "mug_001"
+    assert by_id["red_mug"]["extras"]["coord_convention"] == "gltf_yup_meters_from_mjcf_zup"
+    assert any(pr["uvs"] is not None for pr in by_id["red_mug"]["primitives"])
+    assert any(pr["uvs"] is not None for pr in by_id["pastry"]["primitives"])
+
+    rt = verify_glb_roundtrip(glb_path, tb.workspace.xml, tol_m=0.02)
+    assert rt["consistent"] is True
+    assert rt["missing_bodies"] == []
+    assert rt["has_textures"] is True
+    assert rt["node_count"] == 5
+    assert rt["max_center_drift_m"] < 0.008
+
+    # Also verify tuple-valued `workspace.body_assets` and automatic signature inference (`body_assets=None`)
+    glb_auto = tmp_path / "scene_auto.glb"
+    sum_auto = export_glb(
+        tb.workspace.xml, glb_auto, {"pastry": swatch}, body_assets=None, catalog=cat
+    )
+    assert "red_mug" in sum_auto["textured_asset_bodies"]
+    assert verify_glb_roundtrip(glb_auto, tb.workspace.xml, tol_m=0.02)["consistent"] is True
+
+    # Negative check: extra body in XML not present in GLB must be flagged inconsistent
+    extra_xml = tb.workspace.xml.replace(
+        "</worldbody>",
+        '<body name="ghost_cup" pos="0 0 0.5"><geom type="cylinder" size="0.04 0.05"/></body></worldbody>',
+    )
+    bad_rt = verify_glb_roundtrip(glb_path, extra_xml, tol_m=0.02)
+    assert bad_rt["consistent"] is False
+    assert "ghost_cup" in bad_rt["missing_bodies"]

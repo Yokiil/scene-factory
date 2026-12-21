@@ -303,3 +303,263 @@ def test_photo_headless_no_render_mode(tmp_path: Path):
     assert report["settled_stable"] is True
     assert report["renders"] == []
     assert "glb" in report and (out_dir / "scene.glb").is_file()
+
+
+def test_photo_bundle_multiview_replace_lift_and_blind_eval_isolation(tmp_path: Path):
+    require_mujoco()
+    import hashlib
+    from scene_factory.core.eval_photo import evaluate_photo_reconstruction, run_photo_benchmark
+    from scene_factory.core.verifier import verify_lift_separation
+
+    img_bytes = encode_rgb_png(96, 72, bytes([185, 175, 160] * (96 * 72)))
+    photo = tmp_path / "synth_cafe.png"
+    photo.write_bytes(img_bytes)
+    img_sha = hashlib.sha256(img_bytes).hexdigest()
+
+    layout = {
+        "camera": {
+            "anchor": "main_plate",
+            "bbox_norm": [0.28, 0.42, 0.78, 0.88],
+            "elevation_deg": 52,
+            "fovy": 35,
+        },
+        "items": [
+            {
+                "asset_id": "shape:box:1.2x0.9x0.05",
+                "name": "table",
+                "dynamic": False,
+                "pos": [0, 0, 0.7],
+                "rgba": [0.85, 0.82, 0.76, 1],
+            },
+            {
+                "asset_id": "kd_plate_01",
+                "name": "main_plate",
+                "support": "table",
+                "surface_xy": [0.02, -0.04],
+            },
+            {
+                "asset_id": "shape:ellipsoid:0.06x0.05x0.035",
+                "name": "pastry",
+                "relation": "inside",
+                "support": "main_plate",
+                "surface_xy": [0.0, 0.0],
+                "material_crop": [0.2, 0.2, 0.5, 0.5],
+            },
+            {
+                "asset_id": "kd_plate_01",
+                "name": "saucer",
+                "scale": 0.66,
+                "support": "table",
+                "surface_xy": [-0.20, 0.14],
+            },
+            {
+                "asset_id": "mug_001",
+                "name": "mug",
+                "relation": "inside",
+                "support": "saucer",
+                "surface_xy": [0.0, 0.0],
+            },
+            {
+                "asset_id": "bowl_001",
+                "name": "bowl_0",
+                "support": "table",
+                "surface_xy": [0.24, 0.14],
+            },
+            {
+                "asset_id": "shape:ellipsoid:0.045x0.045x0.035",
+                "name": "icecream",
+                "relation": "inside",
+                "support": "bowl_0",
+                "surface_xy": [0.0, 0.0],
+            },
+        ],
+    }
+    bundle_dir = tmp_path / "bundle_01"
+    rep = assemble_photo(photo, layout, bundle_dir)
+    assert rep["settled_stable"] is True
+    assert rep["glb_roundtrip"]["consistent"] is True
+    assert rep["glb_roundtrip"]["max_center_drift_m"] <= 0.02
+    assert rep["proxy_main_objects"] == []
+    assert rep["max_visual_grade"] == "high"
+    assert "main_plate" in rep["reprojection"]["projected_boxes"]
+    assert (bundle_dir / "views" / "reprojection_overlay.png").is_file()
+    if rep["renders"]:
+        for vname in ("main", "left_30", "right_30", "topdown"):
+            assert (bundle_dir / "views" / f"{vname}.png").is_file()
+
+    # Replace bowl_0 in-place with kd_bowl_01 while preserving icecream inside and zero duplicates
+    tb = SceneToolbox()
+    tb.execute("insert_asset", {"items": layout["items"], "settle": True})
+    rep_res, _ = tb.execute(
+        "edit_object",
+        {"action": "replace", "name": "bowl_0", "asset_id": "kd_bowl_01", "settle": True},
+    )
+    assert rep_res["ok"] is True
+    assert tb.workspace.xml.count('body name="bowl_0"') == 1
+    lift_mug = verify_lift_separation(
+        tb.workspace.xml, "mug", stationary_bodies=("saucer", "main_plate")
+    )
+    assert lift_mug["passed"] is True
+    lift_bowl = verify_lift_separation(
+        tb.workspace.xml,
+        "bowl_0",
+        stationary_bodies=("saucer", "main_plate"),
+        carried_bodies=("icecream",),
+    )
+    assert lift_bowl["passed"] is True
+
+    # Evaluator-isolated blind benchmark (ensures ground-truth spec never leaks into VLM messages,
+    # and main-vessel coarse proxy fails overall_passed & caps visual grade)
+    proj = rep["reprojection"]["projected_boxes"]
+    specs_dir = tmp_path / "specs"
+    specs_dir.mkdir()
+    secret_marker = "SECRET_SPEC_MARKER_DO_NOT_LEAK"
+    spec = {
+        "case_id": "s01",
+        "title": secret_marker,
+        "image_relpath": photo.name,
+        "image_sha256": img_sha,
+        "image_size": [96, 72],
+        "anchor": {
+            "role_id": "main_plate",
+            "aliases": ["main_plate", "plate"],
+            "bbox_norm": proj["main_plate"]["bbox_norm"],
+            "target_width_ratio": proj["main_plate"]["width_ratio"],
+            "max_width_error": 0.08,
+        },
+        "objects": [
+            {
+                "role_id": "main_plate",
+                "category": "plate",
+                "aliases": ["main_plate"],
+                "bbox_norm": proj["main_plate"]["bbox_norm"],
+                "key_instance": True,
+                "required_movable": True,
+                "is_main_vessel_or_utensil": True,
+                "must_not_clip": True,
+            },
+            {
+                "role_id": "saucer",
+                "category": "plate",
+                "aliases": ["saucer"],
+                "bbox_norm": proj["saucer"]["bbox_norm"],
+                "key_instance": True,
+                "required_movable": True,
+                "is_main_vessel_or_utensil": True,
+                "must_not_clip": True,
+            },
+            {
+                "role_id": "mug",
+                "category": "mug",
+                "aliases": ["mug"],
+                "bbox_norm": proj["mug"]["bbox_norm"],
+                "key_instance": True,
+                "required_movable": True,
+                "is_main_vessel_or_utensil": True,
+                "must_not_clip": True,
+            },
+            {
+                "role_id": "pastry",
+                "category": "food",
+                "aliases": ["pastry"],
+                "bbox_norm": proj["pastry"]["bbox_norm"],
+                "key_instance": False,
+                "required_movable": True,
+                "is_main_vessel_or_utensil": False,
+            },
+        ],
+        "confirmed_relations": [
+            {"subject": "mug", "relation": "inside", "target": "saucer"},
+            {"subject": "pastry", "relation": "inside", "target": "main_plate"},
+        ],
+        "lift_checks": [
+            {
+                "name": "lift_mug_from_saucer",
+                "target": "mug",
+                "stationary": ["saucer", "main_plate"],
+                "carried": [],
+            }
+        ],
+        "unconfirmable_whitelist": ["synthetic_hidden_backside"],
+    }
+    (specs_dir / "s01.json").write_text(json.dumps(spec), encoding="utf-8")
+
+    offline_ev = evaluate_photo_reconstruction(bundle_dir, spec, image_path=photo)
+    assert offline_ev["overall_passed"] is True
+    assert offline_ev["physics"]["lift_pass_rate"] == 1.0
+
+    # Blind VLM run 1 uses real meshes (passes), run 2 uses coarse cylinder proxy for mug (rejected!)
+    run_counter = [0]
+
+    class BlindStub:
+        model = "blind-stub-v1"
+
+        def __init__(self, idx: int):
+            self.idx = idx
+
+        def chat(self, messages, tools):
+            serialized = json.dumps(messages)
+            assert secret_marker not in serialized
+            mug_aid = "mug_001" if self.idx == 1 else "shape:cylinder:0.08x0.08x0.09"
+            plan = {
+                "camera": {
+                    "anchor": "main_plate",
+                    "bbox_norm": proj["main_plate"]["bbox_norm"],
+                    "elevation_deg": 52,
+                    "fovy": 35,
+                },
+                "items": [
+                    {
+                        "name": "main_plate",
+                        "asset_id": "kd_plate_01",
+                        "role": "movable",
+                        "support": "floor",
+                        "bbox_norm": proj["main_plate"]["bbox_norm"],
+                    },
+                    {
+                        "name": "pastry",
+                        "asset_id": "shape:ellipsoid:0.06x0.05x0.035",
+                        "role": "movable",
+                        "support": "main_plate",
+                        "relation": "inside",
+                        "bbox_norm": proj["pastry"]["bbox_norm"],
+                    },
+                    {
+                        "name": "saucer",
+                        "asset_id": "kd_plate_01",
+                        "scale": 0.66,
+                        "role": "movable",
+                        "support": "floor",
+                        "bbox_norm": proj["saucer"]["bbox_norm"],
+                    },
+                    {
+                        "name": "mug",
+                        "asset_id": mug_aid,
+                        "role": "movable",
+                        "support": "saucer",
+                        "relation": "inside",
+                        "bbox_norm": proj["mug"]["bbox_norm"],
+                    },
+                ],
+            }
+            return LLMResponse("", (ToolCall("1", "plan_photo", plan),))
+
+    def make_client():
+        run_counter[0] += 1
+        return BlindStub(run_counter[0])
+
+    bench_summary = run_photo_benchmark(
+        tmp_path / "blind_bench",
+        specs_dir=specs_dir,
+        images_dir=tmp_path,
+        client_factory=make_client,
+        runs_per_image=2,
+        photo_turns=1,
+        render=False,
+    )
+    assert bench_summary["overall"]["total_runs"] == 2
+    assert bench_summary["runs"][0]["overall_passed"] is True
+    assert bench_summary["runs"][1]["overall_passed"] is False
+    assert bench_summary["runs"][1]["completeness"]["proxy_main_object_count"] == 1
+    assert bench_summary["runs"][1]["delivery"]["max_visual_grade"] == "medium"
+    assert (tmp_path / "blind_bench" / "REPORT.md").is_file()

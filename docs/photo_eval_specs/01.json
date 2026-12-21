@@ -1,0 +1,98 @@
+{
+  "schema_version": "scene_factory.photo_eval_spec.v1",
+  "case_id": "01",
+  "title": "木桌花边白盘培根面包卷与带柄咖啡马克杯",
+  "image_relpath": "outputs/external_test_images/01_real_plate_food_mug.png",
+  "image_sha256": "2d70b6d441f1ae5c70a40d24df4ff66b4924f8bc9c9dba865b23249d9f4b6946",
+  "image_size": [960, 640],
+  "blind_prompt": "Reconstruct a physically interactive, movable 3D tabletop scene matching this photograph.",
+  "anchor": {
+    "role_id": "plate",
+    "aliases": ["plate", "main_plate", "dish", "saucer"],
+    "bbox_norm": [0.06, 0.33, 0.60, 0.91],
+    "photo_visible_bbox_norm": [0.11, 0.41, 0.59, 0.86],
+    "target_width_ratio": 0.48,
+    "max_width_error": 0.10
+  },
+  "objects": [
+    {
+      "role_id": "plate",
+      "category": "plate",
+      "aliases": ["plate", "main_plate", "dish"],
+      "bbox_norm": [0.11, 0.41, 0.59, 0.86],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "cup",
+      "category": "mug",
+      "aliases": ["cup", "mug", "coffee_mug", "coffee_cup"],
+      "bbox_norm": [0.65, 0.12, 0.96, 0.63],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "bread_base",
+      "category": "food",
+      "aliases": ["bread_base", "bread", "bottom_bun", "roll_base", "sandwich", "sub", "baguette"],
+      "bbox_norm": [0.14, 0.48, 0.61, 0.65],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "bacon",
+      "category": "food",
+      "aliases": ["bacon", "meat", "ham", "filling", "pork"],
+      "bbox_norm": [0.18, 0.42, 0.61, 0.58],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "bun",
+      "category": "food",
+      "aliases": ["bun", "top_bun", "roll_top", "roll", "bread_top"],
+      "bbox_norm": [0.14, 0.24, 0.62, 0.46],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "coffee",
+      "category": "liquid",
+      "aliases": ["coffee", "latte", "drink", "tea", "beverage", "liquid"],
+      "bbox_norm": [0.69, 0.15, 0.90, 0.38],
+      "key_instance": false,
+      "required_movable": false,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    }
+  ],
+  "confirmed_relations": [
+    {"subject": "plate", "relation": "on", "target": "table_or_floor"},
+    {"subject": "cup", "relation": "on", "target": "table_or_floor"},
+    {"subject": "bread_base", "relation": "inside", "target": "plate"}
+  ],
+  "lift_checks": [
+    {
+      "name": "lift_mug_plate_stays",
+      "target": "cup",
+      "stationary": ["plate"],
+      "carried": [],
+      "lift_height_m": 0.12
+    }
+  ],
+  "unconfirmable_whitelist": [
+    "面包卷下方的白色薄纸巾折叠厚度与盘底遮挡边界不可完全观测，允许合并或按薄垫近似",
+    "三明治面包卷可拆为底托+培根+顶盖三段或整体复合食物块，咖啡液体按固体柱近似不计刚体缺失",
+    "木桌完整外框超出近景裁切范围，仅要求局部支撑平面成立"
+  ]
+}

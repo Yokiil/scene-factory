@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 _GL_PROBE_CACHE: dict[tuple[int, str, str, str], str | None] = {}
 _GL_RENDER_LOCK = threading.Lock()
@@ -715,4 +715,221 @@ def settle_xml_poses(
         "final_max_penetration_m": round(_max_penetration(data), 5),
         "rolled_back_falls": rolled_back,
         "bodies": baked_bodies,
+    }
+
+
+def verify_lift_separation(
+    xml: str,
+    target_body: str,
+    *,
+    stationary_bodies: Sequence[str] = (),
+    carried_bodies: Sequence[str] = (),
+    lift_height_m: float = 0.12,
+    steps: int = 120,
+) -> dict[str, Any]:
+    """Lift `target_body` vertically in a fresh simulation copy and check separation & containment.
+
+    Criteria:
+    - `target_body` must have a `<freejoint>` and rise by `>= 0.7 * lift_height_m`;
+    - every body in `stationary_bodies` must stay within `< 0.02 m` peak 3D displacement;
+    - every body in `carried_bodies` must have a `<freejoint>` and rise by `>= 0.5 * lift_height_m`.
+    """
+    failures: list[str] = []
+    stationary_out: dict[str, float] = {}
+    carried_out: dict[str, float] = {}
+
+    def _fail(msg: str) -> dict[str, Any]:
+        return {
+            "passed": False,
+            "target_body": target_body,
+            "lifted_dz_m": 0.0,
+            "stationary_displacements_m": stationary_out,
+            "carried_dz_m": carried_out,
+            "failures": [msg],
+        }
+
+    try:
+        ET.fromstring(xml)
+    except ET.ParseError as exc:
+        return _fail(f"xml_parse_error: {exc}")
+
+    if not is_mujoco_available():
+        return _fail(f"mujoco_unavailable: {_MUJOCO_IMPORT_ERROR}")
+
+    mujoco = importlib.import_module("mujoco")
+    np = importlib.import_module("numpy")
+
+    try:
+        model = mujoco.MjModel.from_xml_string(xml)
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+    except Exception as exc:
+        return _fail(f"compile_error: {exc}")
+
+    def _is_free_body(bid: int) -> bool:
+        if bid <= 0 or int(model.body_jntnum[bid]) <= 0:
+            return False
+        jadr = int(model.body_jntadr[bid])
+        return int(model.jnt_type[jadr]) == int(mujoco.mjtJoint.mjJNT_FREE)
+
+    target_id = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, target_body))
+    if target_id <= 0:
+        return _fail(f"unknown_target_body: {target_body}")
+    if not _is_free_body(target_id):
+        return _fail(f"target_not_free_body: {target_body}")
+
+    stationary_ids: dict[str, int] = {}
+    for sname in stationary_bodies:
+        sid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, sname))
+        if sid <= 0:
+            failures.append(f"unknown_stationary_body: {sname}")
+        else:
+            stationary_ids[sname] = sid
+
+    carried_ids: dict[str, int] = {}
+    for cname in carried_bodies:
+        cid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, cname))
+        if cid <= 0:
+            failures.append(f"unknown_carried_body: {cname}")
+        else:
+            carried_ids[cname] = cid
+            if not _is_free_body(cid):
+                failures.append(f"carried_not_free_body: {cname}")
+
+    target_root = int(model.body_rootid[target_id])
+    stat_roots = {sname: int(model.body_rootid[sid]) for sname, sid in stationary_ids.items()}
+    init_pens: dict[str, float] = {}
+    for i in range(int(data.ncon)):
+        con = data.contact[i]
+        dist = float(con.dist)
+        if dist >= -0.005:
+            continue
+        r1 = int(model.body_rootid[int(model.geom_bodyid[int(con.geom1)])])
+        r2 = int(model.body_rootid[int(model.geom_bodyid[int(con.geom2)])])
+        for sname, sroot in stat_roots.items():
+            if (r1 == target_root and r2 == sroot) or (r2 == target_root and r1 == sroot):
+                init_pens[sname] = max(init_pens.get(sname, 0.0), -dist)
+    for sname, pen in sorted(init_pens.items()):
+        failures.append(f"initial_penetration: {target_body}<->{sname} ({pen:.4f}m)")
+
+    jnt_adr = int(model.body_jntadr[target_id])
+    q_adr = int(model.jnt_qposadr[jnt_adr])
+    d_adr = int(model.jnt_dofadr[jnt_adr])
+
+    target_pos0 = data.xpos[target_id].copy()
+    qpos0 = data.qpos[q_adr : q_adr + 3].copy()
+    quat0 = data.qpos[q_adr + 3 : q_adr + 7].copy()
+    stat_pos0 = {sname: data.xpos[sid].copy() for sname, sid in stationary_ids.items()}
+    stat_max_disp = {sname: 0.0 for sname in stationary_ids}
+    carried_pos0 = {cname: data.xpos[cid].copy() for cname, cid in carried_ids.items()}
+
+    m_target = max(0.05, float(model.body_subtreemass[target_id]))
+    m_carried = sum(max(0.0, float(model.body_subtreemass[cid])) for cid in carried_ids.values())
+    m_dyn_total = sum(
+        float(model.body_mass[b]) for b in range(1, int(model.nbody)) if _is_free_body(b)
+    )
+    m_servo = max(0.08, m_target + m_carried)
+    kp_lin = m_servo * 1600.0
+    kd_lin = m_servo * 80.0
+    ki_z = m_servo * 4200.0
+    max_int_f = 15.0 * max(0.4, m_dyn_total)
+    max_force = max(25.0, 32.0 * max(0.3, m_servo + 0.5 * m_dyn_total))
+
+    i_eff = max(2e-4, float(np.max(model.body_inertia[target_id])))
+    kp_rot = i_eff * 1200.0
+    kd_rot = i_eff * 65.0
+    max_torque = max(4.0, 20.0 * m_servo)
+
+    total_steps = max(20, int(steps))
+    ramp_steps = max(12, int(total_steps * 0.75))
+    dt = float(model.opt.timestep) or 0.002
+    ramp_time = ramp_steps * dt
+    lift_h = float(lift_height_m)
+    z_int = 0.0
+    rot_err = np.zeros(3)
+
+    for step_i in range(total_steps):
+        if step_i < ramp_steps:
+            tau = (step_i + 1) / ramp_steps
+            z_off = 0.5 * (1.0 - math.cos(math.pi * tau)) * lift_h
+            vz_des = (0.5 * math.pi / ramp_time) * math.sin(math.pi * tau) * lift_h
+        else:
+            z_off = lift_h
+            vz_des = 0.0
+
+        cur_pos = data.qpos[q_adr : q_adr + 3]
+        cur_quat = data.qpos[q_adr + 3 : q_adr + 7]
+        cur_lin_v = data.qvel[d_adr : d_adr + 3]
+        cur_ang_v = data.qvel[d_adr + 3 : d_adr + 6]
+
+        ex = float(qpos0[0] - cur_pos[0])
+        ey = float(qpos0[1] - cur_pos[1])
+        ez = float((qpos0[2] + z_off) - cur_pos[2])
+        z_int = max(-max_int_f, min(max_int_f, z_int + ki_z * ez * dt))
+
+        fx = float(data.qfrc_bias[d_adr]) + kp_lin * ex - kd_lin * float(cur_lin_v[0])
+        fy = float(data.qfrc_bias[d_adr + 1]) + kp_lin * ey - kd_lin * float(cur_lin_v[1])
+        fz = (
+            float(data.qfrc_bias[d_adr + 2])
+            + kp_lin * ez
+            + kd_lin * (vz_des - float(cur_lin_v[2]))
+            + z_int
+        )
+        fnorm = math.sqrt(fx * fx + fy * fy + fz * fz)
+        if fnorm > max_force and fnorm > 1e-9:
+            scale_f = max_force / fnorm
+            fx, fy, fz = fx * scale_f, fy * scale_f, fz * scale_f
+
+        mujoco.mju_subQuat(rot_err, quat0, cur_quat)
+        tx = float(data.qfrc_bias[d_adr + 3]) + kp_rot * float(rot_err[0]) - kd_rot * float(cur_ang_v[0])
+        ty = float(data.qfrc_bias[d_adr + 4]) + kp_rot * float(rot_err[1]) - kd_rot * float(cur_ang_v[1])
+        tz = float(data.qfrc_bias[d_adr + 5]) + kp_rot * float(rot_err[2]) - kd_rot * float(cur_ang_v[2])
+        tnorm = math.sqrt(tx * tx + ty * ty + tz * tz)
+        if tnorm > max_torque and tnorm > 1e-9:
+            scale_t = max_torque / tnorm
+            tx, ty, tz = tx * scale_t, ty * scale_t, tz * scale_t
+
+        data.qfrc_applied[:] = 0.0
+        data.qfrc_applied[d_adr : d_adr + 6] = (fx, fy, fz, tx, ty, tz)
+        mujoco.mj_step(model, data)
+
+        for sname, sid in stationary_ids.items():
+            disp = float(np.linalg.norm(data.xpos[sid] - stat_pos0[sname]))
+            if disp > stat_max_disp[sname]:
+                stat_max_disp[sname] = disp
+
+    data.qfrc_applied[:] = 0.0
+    mujoco.mj_forward(model, data)
+    if not bool(np.isfinite(data.qpos).all() and np.isfinite(data.qvel).all()):
+        failures.append("non_finite_state")
+
+    lifted_dz = float(data.xpos[target_id][2] - target_pos0[2])
+    if lifted_dz < 0.7 * lift_h:
+        failures.append(
+            f"insufficient_lift: {target_body} dz={lifted_dz:.4f}m (< {0.7 * lift_h:.4f}m)"
+        )
+
+    for sname in stationary_bodies:
+        if sname in stat_max_disp:
+            disp_val = stat_max_disp[sname]
+            stationary_out[sname] = round(disp_val, 5)
+            if disp_val >= 0.02:
+                failures.append(f"stationary_moved: {sname} moved {disp_val:.4f}m (>= 0.0200m)")
+
+    for cname in carried_bodies:
+        if cname in carried_ids:
+            cdz = float(data.xpos[carried_ids[cname]][2] - carried_pos0[cname][2])
+            carried_out[cname] = round(cdz, 5)
+            if cdz < 0.5 * lift_h:
+                failures.append(
+                    f"carried_not_lifted: {cname} dz={cdz:.4f}m (< {0.5 * lift_h:.4f}m)"
+                )
+
+    return {
+        "passed": len(failures) == 0,
+        "target_body": target_body,
+        "lifted_dz_m": round(lifted_dz, 5),
+        "stationary_displacements_m": stationary_out,
+        "carried_dz_m": carried_out,
+        "failures": failures,
     }

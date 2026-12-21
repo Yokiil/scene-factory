@@ -131,6 +131,44 @@ def _build_parser() -> argparse.ArgumentParser:
     layout.add_argument("--no-render", action="store_true", help="Skip offscreen PNG rendering.")
     layout.add_argument("--output", type=Path, required=True)
 
+    evp = sub.add_parser(
+        "eval-photo",
+        help="Evaluate blind Image-to-3D reconstruction or deterministic layout replay against isolated photo specs.",
+    )
+    evp.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Output directory for summary.json and REPORT.md.",
+    )
+    evp.add_argument(
+        "--specs-dir",
+        type=Path,
+        default=Path("docs/photo_eval_specs"),
+        help="Evaluator-only ground-truth specs directory (default: docs/photo_eval_specs).",
+    )
+    evp.add_argument(
+        "--images-dir", type=Path, help="Optional directory containing input PNG photos."
+    )
+    evp.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        help="Evaluate specific case IDs (repeatable, e.g. 01).",
+    )
+    evp.add_argument(
+        "--runs", type=int, default=1, help="Independent blind runs per image (default: 1)."
+    )
+    evp.add_argument("--photo-turns", type=int, choices=(1, 2, 3), default=2)
+    evp.add_argument(
+        "--layout-replay",
+        type=Path,
+        help="Optional layout directory (e.g. docs/photo_layouts) for deterministic offline replay instead of VLM calls.",
+    )
+    evp.add_argument("--llm-config", type=Path, help="Optional config/llm.json override.")
+    evp.add_argument("--model", help="Optional model name override in memory.")
+    evp.add_argument("--no-render", action="store_true", help="Skip offscreen PNG rendering.")
+
     ver = sub.add_parser("verify", help="Compile, settle, and render a MuJoCo XML file.")
     ver.add_argument("xml", type=Path, help="Path to MuJoCo XML file.")
     ver.add_argument("--settle-steps", type=int, default=150)
@@ -230,7 +268,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     bm = sub.add_parser(
         "benchmark-xml",
-        help="Generate 3-level XML-Spatial-Collision benchmark for S-Space probing.",
+        help="Generate multi-level XML-Spatial-Collision benchmark for S-Space probing.",
     )
     bm.add_argument(
         "--output",
@@ -242,6 +280,23 @@ def _build_parser() -> argparse.ArgumentParser:
         "--per-level", type=int, default=30, help="Minimal-pair groups per difficulty level."
     )
     bm.add_argument("--seed", type=int, default=42)
+    bm.add_argument("--levels", nargs="+", help="Explicit benchmark level names to generate.")
+    bm.add_argument(
+        "--all-levels",
+        action="store_true",
+        help="Generate all 4 benchmark levels including level4_multiscale_concave.",
+    )
+    bm.add_argument(
+        "--no-compact-xml",
+        action="store_true",
+        help="Omit stripped compact_xml view from generated samples.",
+    )
+    bm.add_argument(
+        "--near-tie-tol",
+        type=float,
+        default=0.02,
+        help="Near-tie delta threshold in meters for denoising masks (default: 0.02).",
+    )
     bm.add_argument(
         "--render-images",
         action="store_true",
@@ -299,6 +354,46 @@ def main(argv: Sequence[str] | None = None) -> int:
             and renders_ok
         )
         return 0 if ok else 2
+
+    if args.command == "eval-photo":
+        from .core.eval_photo import clone_llm_config_with_model, run_photo_benchmark
+
+        catalog = AssetCatalog(args.assets) if args.assets else AssetCatalog()
+        client_factory = None
+        if args.layout_replay is None:
+            cfg = clone_llm_config_with_model(load_llm_config(args.llm_config), args.model)
+
+            def _make_client() -> LLMClient:
+                return LLMClient(cfg)
+
+            client_factory = _make_client
+        summary = run_photo_benchmark(
+            args.output,
+            specs_dir=args.specs_dir,
+            images_dir=args.images_dir,
+            client_factory=client_factory,
+            layout_dir=args.layout_replay,
+            runs_per_image=args.runs,
+            photo_turns=args.photo_turns,
+            case_ids=args.case or None,
+            render=not args.no_render,
+            catalog=catalog,
+        )
+        print(
+            json.dumps(
+                {
+                    "output_dir": str(args.output.resolve()),
+                    "report_md": str((args.output / "REPORT.md").resolve()),
+                    "mode": summary["mode"],
+                    "model": summary["model"],
+                    "overall": summary["overall"],
+                    "cases": summary["cases"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
 
     if args.command == "mcp":
         catalog = AssetCatalog(args.assets) if args.assets else AssetCatalog()
@@ -413,15 +508,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if analysis.assembly_valid else 2
 
     if args.command == "benchmark-xml":
+        import inspect
+        from . import spatial as spatial_mod
+
         catalog = AssetCatalog(args.assets) if args.assets else AssetCatalog()
-        manifest = generate_xml_spatial_benchmark(
-            args.output,
-            per_level=args.per_level,
-            seed=args.seed,
-            render_images=args.render_images,
-            crosscheck_mujoco=not args.no_mujoco_crosscheck,
-            catalog=catalog,
-        )
+        bm_kwargs: dict[str, object] = {
+            "per_level": args.per_level,
+            "seed": args.seed,
+            "render_images": args.render_images,
+            "crosscheck_mujoco": not args.no_mujoco_crosscheck,
+            "catalog": catalog,
+        }
+        sig = inspect.signature(generate_xml_spatial_benchmark)
+        if args.all_levels:
+            all_lvls = getattr(
+                spatial_mod,
+                "ALL_BENCHMARK_LEVELS",
+                (
+                    "level1_flat",
+                    "level2_nested",
+                    "level3_rotated_multipart",
+                    "level4_multiscale_concave",
+                ),
+            )
+            bm_kwargs["levels"] = tuple(all_lvls)
+        elif args.levels:
+            bm_kwargs["levels"] = tuple(args.levels)
+        if "include_compact_xml" in sig.parameters:
+            bm_kwargs["include_compact_xml"] = not args.no_compact_xml
+        if "near_tie_tol_m" in sig.parameters:
+            bm_kwargs["near_tie_tol_m"] = args.near_tie_tol
+        manifest = generate_xml_spatial_benchmark(args.output, **bm_kwargs)  # type: ignore[arg-type]
         print(json.dumps(manifest, ensure_ascii=False, indent=2))
         return 0
 

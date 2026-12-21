@@ -1,0 +1,213 @@
+{
+  "schema_version": "scene_factory.photo_eval_spec.v1",
+  "case_id": "03",
+  "title": "咖啡厅多层西式早餐盘、三酱料小碗、蓝杯碟与菜单立架",
+  "image_relpath": "outputs/external_test_images/03_real_cafe_multilayer_breakfast.png",
+  "image_sha256": "8cfde81149444cbd919a760a5b626dc295472bea7c405e910e43ecc734fb9f4c",
+  "image_size": [960, 960],
+  "blind_prompt": "Reconstruct a physically interactive, movable 3D tabletop scene matching this photograph.",
+  "anchor": {
+    "role_id": "main_plate",
+    "aliases": ["main_plate", "plate", "dinner_plate", "breakfast_plate", "big_plate"],
+    "bbox_norm": [0.26, 0.48, 0.79, 0.90],
+    "photo_visible_bbox_norm": [0.26, 0.48, 0.79, 0.90],
+    "target_width_ratio": 0.53,
+    "max_width_error": 0.08
+  },
+  "objects": [
+    {
+      "role_id": "main_plate",
+      "category": "plate",
+      "aliases": ["main_plate", "plate", "dinner_plate", "breakfast_plate"],
+      "bbox_norm": [0.26, 0.48, 0.79, 0.90],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "saucer",
+      "category": "plate",
+      "aliases": ["saucer", "small_plate", "coaster", "underplate", "cup_plate"],
+      "bbox_norm": [0.14, 0.42, 0.39, 0.56],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "mug",
+      "category": "mug",
+      "aliases": ["mug", "cup", "blue_mug", "coffee_cup", "latte_mug"],
+      "bbox_norm": [0.12, 0.32, 0.33, 0.52],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "spoon",
+      "category": "spoon",
+      "aliases": ["spoon", "teaspoon", "coffee_spoon"],
+      "bbox_norm": [0.11, 0.45, 0.38, 0.61],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "holder",
+      "category": "holder",
+      "aliases": ["holder", "menu", "menu_holder", "stand", "caddy", "sign", "rack"],
+      "bbox_norm": [0.64, 0.03, 0.99, 0.49],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "sauce0",
+      "category": "bowl",
+      "aliases": ["sauce0", "sauce_top", "sauce_cup_cream", "sauce_cup", "ramekin_0", "butter_bowl", "dip_0", "small_bowl_0"],
+      "bbox_norm": [0.35, 0.51, 0.46, 0.60],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "sauce1",
+      "category": "bowl",
+      "aliases": ["sauce1", "sauce_mid", "sauce_cup_green", "sauce_cup", "ramekin_1", "avocado_bowl", "dip_1", "small_bowl_1"],
+      "bbox_norm": [0.32, 0.60, 0.45, 0.70],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "sauce2",
+      "category": "bowl",
+      "aliases": ["sauce2", "sauce_bot", "sauce_cup_red", "sauce_cup", "ramekin_2", "jam_bowl", "relish_bowl", "dip_2", "small_bowl_2"],
+      "bbox_norm": [0.35, 0.68, 0.50, 0.83],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "napkin",
+      "category": "napkin",
+      "aliases": ["napkin", "serviette", "wrap", "cutlery_napkin"],
+      "bbox_norm": [0.12, 0.66, 0.24, 0.96],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "knife",
+      "category": "knife",
+      "aliases": ["knife", "cutlery_knife"],
+      "bbox_norm": [0.12, 0.58, 0.22, 0.91],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "fork",
+      "category": "fork",
+      "aliases": ["fork", "cutlery_fork"],
+      "bbox_norm": [0.17, 0.58, 0.24, 0.89],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "hashbrown",
+      "category": "food",
+      "aliases": ["hashbrown", "hash_brown", "potato", "fritter", "patty"],
+      "bbox_norm": [0.49, 0.64, 0.75, 0.80],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "bacon",
+      "category": "food",
+      "aliases": ["bacon", "ham", "meat"],
+      "bbox_norm": [0.46, 0.73, 0.75, 0.86],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "egg",
+      "category": "food",
+      "aliases": ["egg", "eggs", "poached_egg"],
+      "bbox_norm": [0.45, 0.47, 0.73, 0.62],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "toast",
+      "category": "food",
+      "aliases": ["toast", "bread", "sourdough"],
+      "bbox_norm": [0.44, 0.49, 0.74, 0.64],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "tomato",
+      "category": "food",
+      "aliases": ["tomato", "tomatoes", "cherry_tomato"],
+      "bbox_norm": [0.44, 0.63, 0.60, 0.70],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "coffee",
+      "category": "liquid",
+      "aliases": ["coffee", "latte", "foam", "cappuccino"],
+      "bbox_norm": [0.16, 0.32, 0.32, 0.40],
+      "key_instance": false,
+      "required_movable": false,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    }
+  ],
+  "confirmed_relations": [
+    {"subject": "main_plate", "relation": "on", "target": "table_or_floor"},
+    {"subject": "saucer", "relation": "on", "target": "table_or_floor"},
+    {"subject": "mug", "relation": "inside", "target": "saucer"},
+    {"subject": "holder", "relation": "on", "target": "table_or_floor"},
+    {"subject": "sauce0", "relation": "inside", "target": "main_plate"},
+    {"subject": "sauce1", "relation": "inside", "target": "main_plate"},
+    {"subject": "sauce2", "relation": "inside", "target": "main_plate"},
+    {"subject": "hashbrown", "relation": "on", "target": "bacon|main_plate"}
+  ],
+  "lift_checks": [
+    {
+      "name": "lift_blue_mug_saucer_stays",
+      "target": "mug",
+      "stationary": ["saucer", "main_plate"],
+      "carried": [],
+      "lift_height_m": 0.12
+    }
+  ],
+  "unconfirmable_whitelist": [
+    "背景咖啡厅藤椅与邻桌不在前景操作台面内，不纳入桌面可动实例分母",
+    "咖啡勺横跨浅碟边缘与桌面，支撑于浅碟或桌面均属照片合理几何解释",
+    "纸巾包裹下的餐刀下半截被遮挡，咖啡拉花与小碗内酱料允许与容器组合或按固体块近似"
+  ]
+}

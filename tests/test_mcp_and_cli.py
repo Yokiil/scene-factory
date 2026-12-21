@@ -468,3 +468,115 @@ def test_cli_assemble_photo_headless_success_and_static_failure(
     rep_fail = json.loads(capsys.readouterr().out)
     assert rc_fail == 2
     assert rep_fail["settled_stable"] is False
+
+
+def test_cli_eval_photo_and_benchmark_xml_v2_flags(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import hashlib
+    from scene_factory.core.image_ops import encode_rgb_png
+
+    # 1. CLI benchmark-xml with --all-levels and --near-tie-tol (pure Python, no MuJoCo required)
+    bm_dir = tmp_path / "bm_v2"
+    rc_bm = cli_main(
+        [
+            "benchmark-xml",
+            "--output",
+            str(bm_dir),
+            "--per-level",
+            "1",
+            "--all-levels",
+            "--near-tie-tol",
+            "0.02",
+            "--no-mujoco-crosscheck",
+        ]
+    )
+    assert rc_bm == 0
+    bm_manifest = json.loads(capsys.readouterr().out)
+    assert bm_manifest["total_samples"] == 12
+    assert (bm_dir / "samples.jsonl").is_file()
+
+    # 2. CLI eval-photo --layout-replay (requires MuJoCo for physics & GLB roundtrip)
+    require_mujoco()
+    img_bytes = encode_rgb_png(32, 24, bytes([170, 145, 115] * (32 * 24)))
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    img_file = img_dir / "c01.png"
+    img_file.write_bytes(img_bytes)
+
+    layouts_dir = tmp_path / "layouts"
+    layouts_dir.mkdir()
+    layout = {
+        "items": [
+            {"asset_id": "kd_plate_01", "name": "plate", "support": "floor"},
+            {
+                "asset_id": "shape:ellipsoid:0.05x0.05x0.035",
+                "name": "food",
+                "support": "plate",
+                "relation": "inside",
+            },
+        ],
+        "camera": {"anchor": "plate", "bbox_norm": [0.25, 0.20, 0.75, 0.80]},
+    }
+    (layouts_dir / "c01.json").write_text(json.dumps(layout), encoding="utf-8")
+
+    specs_dir = tmp_path / "specs"
+    specs_dir.mkdir()
+    spec = {
+        "case_id": "c01",
+        "title": "CLI Photo Eval Smoke",
+        "image_relpath": "c01.png",
+        "image_sha256": hashlib.sha256(img_bytes).hexdigest(),
+        "image_size": [32, 24],
+        "anchor": {
+            "role_id": "plate",
+            "aliases": ["plate"],
+            "bbox_norm": [0.25, 0.20, 0.75, 0.80],
+            "target_width_ratio": 0.50,
+            "max_width_error": 0.12,
+        },
+        "objects": [
+            {
+                "role_id": "plate",
+                "category": "plate",
+                "aliases": ["plate"],
+                "bbox_norm": [0.25, 0.20, 0.75, 0.80],
+                "key_instance": True,
+                "required_movable": True,
+                "is_main_vessel_or_utensil": True,
+                "must_not_clip": True,
+            },
+            {
+                "role_id": "food",
+                "category": "food",
+                "aliases": ["food"],
+                "bbox_norm": [0.40, 0.40, 0.60, 0.60],
+                "key_instance": True,
+                "required_movable": True,
+                "is_main_vessel_or_utensil": False,
+            },
+        ],
+        "confirmed_relations": [{"subject": "food", "relation": "inside", "target": "plate"}],
+        "lift_checks": [],
+    }
+    (specs_dir / "c01.json").write_text(json.dumps(spec), encoding="utf-8")
+
+    eval_out = tmp_path / "eval_photo_out"
+    rc_ev = cli_main(
+        [
+            "eval-photo",
+            "--specs-dir",
+            str(specs_dir),
+            "--images-dir",
+            str(img_dir),
+            "--layout-replay",
+            str(layouts_dir),
+            "--no-render",
+            "--output",
+            str(eval_out),
+        ]
+    )
+    assert rc_ev == 0
+    ev_out = json.loads(capsys.readouterr().out)
+    assert ev_out["overall"]["first_run_pass_rate"] == 1.0
+    assert (eval_out / "REPORT.md").is_file()

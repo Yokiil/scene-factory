@@ -31,7 +31,7 @@ Mat4 = tuple[
 
 _GLB_MAGIC = 0x46546C67  # b"glTF"
 _CHUNK_JSON = 0x4E4F534A  # b"JSON"
-_CHUNK_BIN = 0x004E4942   # b"BIN\0"
+_CHUNK_BIN = 0x004E4942  # b"BIN\0"
 
 _EYE4: Mat4 = (
     (1.0, 0.0, 0.0, 0.0),
@@ -43,8 +43,7 @@ _EYE4: Mat4 = (
 
 def _mat4_mul(a: Mat4, b: Mat4) -> Mat4:
     return tuple(  # type: ignore[return-value]
-        tuple(sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4))
-        for i in range(4)
+        tuple(sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4)) for i in range(4)
     )
 
 
@@ -98,6 +97,28 @@ def _mat4_det3(m: Mat4) -> float:
     )
 
 
+def _mat4_apply_normal(m: Mat4, n: Vec3) -> Vec3:
+    """Transform a surface normal by `sign(det(A)) * cofactor(A)` and normalize."""
+    det = _mat4_det3(m)
+    sign = -1.0 if det < 0.0 else 1.0
+    c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1]
+    c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0])
+    c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0]
+    c10 = -(m[0][1] * m[2][2] - m[0][2] * m[2][1])
+    c11 = m[0][0] * m[2][2] - m[0][2] * m[2][0]
+    c12 = -(m[0][0] * m[2][1] - m[0][1] * m[2][0])
+    c20 = m[0][1] * m[1][2] - m[0][2] * m[1][1]
+    c21 = -(m[0][0] * m[1][2] - m[0][2] * m[1][0])
+    c22 = m[0][0] * m[1][1] - m[0][1] * m[1][0]
+    nx = (c00 * n[0] + c01 * n[1] + c02 * n[2]) * sign
+    ny = (c10 * n[0] + c11 * n[1] + c12 * n[2]) * sign
+    nz = (c20 * n[0] + c21 * n[1] + c22 * n[2]) * sign
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if ln <= 1e-12:
+        return (0.0, 0.0, 1.0)
+    return (nx / ln, ny / ln, nz / ln)
+
+
 def _linear_to_srgb(c: float) -> float:
     c = max(0.0, min(1.0, float(c)))
     return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
@@ -139,9 +160,13 @@ def parse_glb_primitives(
         raise ValueError(f"GLB has no JSON chunk: {path}")
 
     req_exts = gltf.get("extensionsRequired") or []
-    unsupported = [e for e in req_exts if e in {"KHR_draco_mesh_compression", "EXT_meshopt_compression"}]
+    unsupported = [
+        e for e in req_exts if e in {"KHR_draco_mesh_compression", "EXT_meshopt_compression"}
+    ]
     if unsupported:
-        raise ValueError(f"GLB requires compressed mesh extension {unsupported} not supported by stdlib parser")
+        raise ValueError(
+            f"GLB requires compressed mesh extension {unsupported} not supported by stdlib parser"
+        )
 
     buffers: list[bytes] = []
     for idx, bspec in enumerate(gltf.get("buffers", [])):
@@ -233,7 +258,11 @@ def parse_glb_primitives(
                 # If a texture provides the actual albedo and baseColorFactor is pure white [1,1,1],
                 # prefer the asset's curated fallback color over bleached white.
                 if not (has_tex and min(rgb) > 0.97):
-                    return (_linear_to_srgb(rgb[0]), _linear_to_srgb(rgb[1]), _linear_to_srgb(rgb[2]))
+                    return (
+                        _linear_to_srgb(rgb[0]),
+                        _linear_to_srgb(rgb[1]),
+                        _linear_to_srgb(rgb[2]),
+                    )
         return fallback_color
 
     extracted: list[dict[str, Any]] = []
@@ -324,6 +353,369 @@ def parse_glb_primitives(
     if not extracted:
         raise ValueError(f"no triangle primitives found in GLB: {path}")
     return extracted
+
+
+def load_glb_visual_scene(glb_path: str | Path) -> dict[str, Any]:
+    """Parse a `.glb` file preserving normals, `TEXCOORD_0` UVs, vertex colors, images, and node hierarchy."""
+    path = Path(glb_path)
+    raw = path.read_bytes()
+    if len(raw) < 20:
+        raise ValueError(f"file is too small to be a valid GLB: {path}")
+    magic, version, total_len = struct.unpack_from("<III", raw, 0)
+    if magic != _GLB_MAGIC:
+        raise ValueError(f"invalid GLB magic header in {path}")
+    if version != 2:
+        raise ValueError(f"unsupported GLB version {version} in {path} (expected 2)")
+    if total_len != len(raw):
+        raise ValueError(
+            f"GLB header length {total_len} does not match file size {len(raw)} in {path}"
+        )
+
+    gltf: dict[str, Any] | None = None
+    bin_chunk = b""
+    offset = 12
+    while offset + 8 <= len(raw):
+        chunk_len, chunk_type = struct.unpack_from("<II", raw, offset)
+        offset += 8
+        if offset + chunk_len > len(raw):
+            raise ValueError(f"truncated GLB chunk in {path}")
+        payload = raw[offset : offset + chunk_len]
+        offset += chunk_len
+        if chunk_type == _CHUNK_JSON and gltf is None:
+            gltf = json.loads(payload.decode("utf-8"))
+        elif chunk_type == _CHUNK_BIN and not bin_chunk:
+            bin_chunk = payload
+
+    if gltf is None:
+        raise ValueError(f"GLB has no JSON chunk: {path}")
+
+    req_exts = gltf.get("extensionsRequired") or []
+    unsupported = [
+        e for e in req_exts if e in {"KHR_draco_mesh_compression", "EXT_meshopt_compression"}
+    ]
+    if unsupported:
+        raise ValueError(
+            f"GLB requires compressed mesh extension {unsupported} not supported by stdlib parser"
+        )
+
+    buffers: list[bytes] = []
+    for idx, bspec in enumerate(gltf.get("buffers", [])):
+        uri = bspec.get("uri")
+        if uri is None:
+            buffers.append(bin_chunk if idx == 0 else b"")
+        elif isinstance(uri, str) and uri.startswith("data:"):
+            _, b64 = uri.split(",", 1)
+            buffers.append(base64.b64decode(b64))
+        else:
+            raise ValueError(f"external buffer URI is not self-contained in {path}: {uri!r}")
+    if not buffers:
+        buffers = [bin_chunk]
+
+    accessors = gltf.get("accessors", [])
+    buffer_views = gltf.get("bufferViews", [])
+    materials = gltf.get("materials", [])
+    meshes = gltf.get("meshes", [])
+    nodes = gltf.get("nodes", [])
+    samplers = gltf.get("samplers", [])
+
+    images: list[dict[str, Any]] = []
+    for im in gltf.get("images", []):
+        img_bytes = b""
+        mime = str(im.get("mimeType") or "")
+        if "bufferView" in im:
+            bv = buffer_views[int(im["bufferView"])]
+            buf = buffers[int(bv.get("buffer", 0))]
+            boff = int(bv.get("byteOffset", 0))
+            blen = int(bv.get("byteLength", 0))
+            img_bytes = bytes(buf[boff : boff + blen])
+        elif isinstance(im.get("uri"), str) and im["uri"].startswith("data:"):
+            head, b64 = im["uri"].split(",", 1)
+            if not mime and ";" in head and ":" in head:
+                mime = head.split(":", 1)[1].split(";", 1)[0]
+            img_bytes = base64.b64decode(b64)
+        if not mime:
+            if img_bytes.startswith(b"\x89PNG"):
+                mime = "image/png"
+            elif img_bytes.startswith(b"\xff\xd8\xff"):
+                mime = "image/jpeg"
+            elif img_bytes.startswith(b"sB"):
+                mime = "image/x-basis"
+            else:
+                mime = "application/octet-stream"
+        images.append({"name": im.get("name"), "mime_type": mime, "data": img_bytes})
+
+    textures: list[dict[str, Any]] = []
+    for tex in gltf.get("textures", []):
+        src = tex.get("source")
+        exts = tex.get("extensions") or {}
+        uses_basis = False
+        if src is None and "GOOGLE_texture_basis" in exts:
+            src = exts["GOOGLE_texture_basis"].get("source")
+            uses_basis = True
+        elif "GOOGLE_texture_basis" in exts:
+            uses_basis = True
+        textures.append(
+            {
+                "name": tex.get("name"),
+                "source": None if src is None else int(src),
+                "sampler": None if tex.get("sampler") is None else int(tex["sampler"]),
+                "uses_basis_ext": uses_basis,
+            }
+        )
+
+    def _read_vec3_f32(acc_idx: int) -> list[Vec3]:
+        acc = accessors[acc_idx]
+        if acc.get("type") != "VEC3" or int(acc.get("componentType", 0)) != 5126:
+            raise ValueError(f"unsupported VEC3 accessor format in {path}: {acc}")
+        bv = buffer_views[int(acc["bufferView"])]
+        buf = buffers[int(bv.get("buffer", 0))]
+        stride = int(bv.get("byteStride") or 12)
+        base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        count = int(acc["count"])
+        return [struct.unpack_from("<fff", buf, base + i * stride) for i in range(count)]
+
+    def _read_uv2(acc_idx: int) -> list[tuple[float, float]] | None:
+        acc = accessors[acc_idx]
+        if acc.get("type") != "VEC2" or "bufferView" not in acc:
+            return None
+        ctype = int(acc.get("componentType", 0))
+        fmt_map = {5126: ("<ff", 8, 1.0), 5123: ("<HH", 4, 65535.0), 5121: ("<BB", 2, 255.0)}
+        if ctype not in fmt_map:
+            return None
+        fmt, width, denom = fmt_map[ctype]
+        bv = buffer_views[int(acc["bufferView"])]
+        buf = buffers[int(bv.get("buffer", 0))]
+        stride = int(bv.get("byteStride") or width)
+        base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        count = int(acc["count"])
+        out: list[tuple[float, float]] = []
+        for i in range(count):
+            u, v = struct.unpack_from(fmt, buf, base + i * stride)
+            out.append((float(u) / denom, float(v) / denom))
+        return out
+
+    def _read_color4(acc_idx: int) -> list[tuple[float, float, float, float]] | None:
+        acc = accessors[acc_idx]
+        atype = str(acc.get("type", ""))
+        ch = 3 if atype == "VEC3" else (4 if atype == "VEC4" else 0)
+        if ch == 0 or "bufferView" not in acc:
+            return None
+        ctype = int(acc.get("componentType", 0))
+        fmt_map = {5126: ("f", 4, 1.0), 5123: ("H", 2, 65535.0), 5121: ("B", 1, 255.0)}
+        if ctype not in fmt_map:
+            return None
+        cfmt, cw, denom = fmt_map[ctype]
+        bv = buffer_views[int(acc["bufferView"])]
+        buf = buffers[int(bv.get("buffer", 0))]
+        stride = int(bv.get("byteStride") or (cw * ch))
+        base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        count = int(acc["count"])
+        upk = "<" + cfmt * ch
+        out: list[tuple[float, float, float, float]] = []
+        for i in range(count):
+            vals = struct.unpack_from(upk, buf, base + i * stride)
+            r, g, b = float(vals[0]) / denom, float(vals[1]) / denom, float(vals[2]) / denom
+            a = float(vals[3]) / denom if ch == 4 else 1.0
+            out.append((r, g, b, a))
+        return out
+
+    def _read_indices(acc_idx: int) -> list[int]:
+        acc = accessors[acc_idx]
+        ctype = int(acc["componentType"])
+        bv = buffer_views[int(acc["bufferView"])]
+        buf = buffers[int(bv.get("buffer", 0))]
+        fmt, width = {5121: ("<B", 1), 5123: ("<H", 2), 5125: ("<I", 4)}.get(ctype, ("", 0))
+        if not fmt:
+            raise ValueError(f"unsupported index componentType {ctype} in {path}")
+        stride = int(bv.get("byteStride") or width)
+        base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        count = int(acc["count"])
+        return [int(struct.unpack_from(fmt, buf, base + i * stride)[0]) for i in range(count)]
+
+    def _decode_mesh(mesh_idx: int, world_m: Mat4, prefix: str) -> list[dict[str, Any]]:
+        if mesh_idx < 0 or mesh_idx >= len(meshes):
+            return []
+        mesh = meshes[mesh_idx]
+        flip_winding = _mat4_det3(world_m) < 0.0
+        mname = str(mesh.get("name") or f"{prefix}_m{mesh_idx}")
+        prims_out: list[dict[str, Any]] = []
+        for pidx, prim in enumerate(mesh.get("primitives", [])):
+            mode = int(prim.get("mode", 4))
+            if mode not in {4, 5, 6}:
+                continue
+            attrs = prim.get("attributes") or {}
+            if "POSITION" not in attrs:
+                continue
+            local_verts = _read_vec3_f32(int(attrs["POSITION"]))
+            if len(local_verts) < 3:
+                continue
+            verts = [_mat4_apply(world_m, p) for p in local_verts]
+            normals: list[Vec3] | None = None
+            if "NORMAL" in attrs:
+                raw_n = _read_vec3_f32(int(attrs["NORMAL"]))
+                if len(raw_n) == len(verts):
+                    normals = [_mat4_apply_normal(world_m, n) for n in raw_n]
+            uvs = _read_uv2(int(attrs["TEXCOORD_0"])) if "TEXCOORD_0" in attrs else None
+            if uvs is not None and len(uvs) != len(verts):
+                uvs = None
+            colors = _read_color4(int(attrs["COLOR_0"])) if "COLOR_0" in attrs else None
+            if colors is not None and len(colors) != len(verts):
+                colors = None
+
+            idx_list = (
+                _read_indices(int(prim["indices"]))
+                if "indices" in prim
+                else list(range(len(verts)))
+            )
+            tris: list[Tri] = []
+            if mode == 4:
+                for i in range(0, len(idx_list) - 2, 3):
+                    a, b, c = idx_list[i], idx_list[i + 1], idx_list[i + 2]
+                    if a != b and b != c and a != c:
+                        tris.append((a, c, b) if flip_winding else (a, b, c))
+            elif mode == 5:
+                for i in range(len(idx_list) - 2):
+                    a, b, c = idx_list[i], idx_list[i + 1], idx_list[i + 2]
+                    if a == b or b == c or a == c:
+                        continue
+                    tri = (a, c, b) if (i % 2 == 1) else (a, b, c)
+                    tris.append((tri[0], tri[2], tri[1]) if flip_winding else tri)
+            elif mode == 6:
+                for i in range(1, len(idx_list) - 1):
+                    a, b, c = idx_list[0], idx_list[i], idx_list[i + 1]
+                    if a != b and b != c and a != c:
+                        tris.append((a, c, b) if flip_winding else (a, b, c))
+
+            if tris:
+                mat_i = prim.get("material")
+                prims_out.append(
+                    {
+                        "name": f"{mname}_p{pidx}",
+                        "vertices": verts,
+                        "normals": normals,
+                        "uvs": uvs,
+                        "colors": colors,
+                        "faces": tris,
+                        "material_index": None if mat_i is None else int(mat_i),
+                    }
+                )
+        return prims_out
+
+    all_primitives: list[dict[str, Any]] = []
+    nodes_world: list[dict[str, Any]] = []
+    scenes = gltf.get("scenes", [])
+    if nodes:
+        if scenes:
+            scene_idx = int(gltf.get("scene", 0))
+            root_nodes = [int(n) for n in scenes[scene_idx].get("nodes", [])]
+        else:
+            child_set = {int(c) for nd in nodes for c in nd.get("children", [])}
+            root_nodes = [i for i in range(len(nodes)) if i not in child_set]
+
+        for rn in root_nodes:
+            if rn < 0 or rn >= len(nodes):
+                continue
+            root_nd = nodes[rn]
+            sub_prims: list[dict[str, Any]] = []
+
+            def _walk_sub(nid: int, parent_m: Mat4, depth: int) -> None:
+                if depth > 64 or nid < 0 or nid >= len(nodes):
+                    return
+                nd = nodes[nid]
+                cur_m = _mat4_mul(parent_m, _node_local_mat4(nd))
+                if "mesh" in nd:
+                    sub_prims.extend(
+                        _decode_mesh(int(nd["mesh"]), cur_m, str(nd.get("name") or f"node_{nid}"))
+                    )
+                for cid in nd.get("children", []):
+                    _walk_sub(int(cid), cur_m, depth + 1)
+
+            _walk_sub(rn, _EYE4, 0)
+            all_primitives.extend(sub_prims)
+            nodes_world.append(
+                {
+                    "node_index": rn,
+                    "name": str(root_nd.get("name") or f"node_{rn}"),
+                    "extras": dict(root_nd.get("extras") or {})
+                    if isinstance(root_nd.get("extras"), dict)
+                    else {},
+                    "primitives": sub_prims,
+                }
+            )
+        if not all_primitives:
+            for midx in range(len(meshes)):
+                mps = _decode_mesh(midx, _EYE4, f"mesh_{midx}")
+                all_primitives.extend(mps)
+                if mps:
+                    nodes_world.append(
+                        {
+                            "node_index": midx,
+                            "name": f"mesh_{midx}",
+                            "extras": {},
+                            "primitives": mps,
+                        }
+                    )
+    else:
+        for midx in range(len(meshes)):
+            mps = _decode_mesh(midx, _EYE4, f"mesh_{midx}")
+            all_primitives.extend(mps)
+            if mps:
+                nodes_world.append(
+                    {"node_index": midx, "name": f"mesh_{midx}", "extras": {}, "primitives": mps}
+                )
+
+    if not all_primitives:
+        raise ValueError(f"no triangle primitives found in GLB: {path}")
+
+    return {
+        "gltf": gltf,
+        "images": images,
+        "samplers": samplers,
+        "textures": textures,
+        "materials": materials,
+        "primitives": all_primitives,
+        "nodes_world": nodes_world,
+    }
+
+
+def align_visual_primitives(
+    primitives: Sequence[dict[str, Any]],
+    tf: dict[str, Any],
+    *,
+    scale: float = 1.0,
+) -> list[dict[str, Any]]:
+    """Transform rich visual primitives (positions + normals) into SceneFactory's local Z-up frame."""
+    up_axis = str(tf["up_axis"])
+    yaw_90 = bool(tf["yaw_90"])
+    sx, sy, sz = (float(v) for v in tf["scales"])
+    ox, oy, oz = (float(v) for v in tf["offset"])
+    sc = float(scale)
+    out: list[dict[str, Any]] = []
+    for pr in primitives:
+        verts: list[Vec3] = []
+        for v in pr["vertices"]:
+            rx, ry, rz = _rotate_pt_up_axis(v, up_axis, yaw_90)
+            verts.append(((rx * sx + ox) * sc, (ry * sy + oy) * sc, (rz * sz + oz) * sc))
+        normals: list[Vec3] | None = None
+        if pr.get("normals") is not None:
+            normals = []
+            for n in pr["normals"]:
+                rnx, rny, rnz = _rotate_pt_up_axis(n, up_axis, yaw_90)
+                nx, ny, nz = rnx / max(sx, 1e-9), rny / max(sy, 1e-9), rnz / max(sz, 1e-9)
+                ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+                normals.append((nx / ln, ny / ln, nz / ln) if ln > 1e-12 else (0.0, 0.0, 1.0))
+        out.append(
+            {
+                "name": pr["name"],
+                "vertices": verts,
+                "normals": normals,
+                "uvs": pr.get("uvs"),
+                "colors": pr.get("colors"),
+                "faces": list(pr["faces"]),
+                "material_index": pr.get("material_index"),
+            }
+        )
+    return out
 
 
 def _bounds_of_primitives(prims: Sequence[dict[str, Any]]) -> tuple[Vec3, Vec3]:
@@ -441,7 +833,9 @@ def compute_alignment_transform(
     }
 
 
-def apply_alignment_transform(prims: Sequence[dict[str, Any]], tf: dict[str, Any]) -> list[dict[str, Any]]:
+def apply_alignment_transform(
+    prims: Sequence[dict[str, Any]], tf: dict[str, Any]
+) -> list[dict[str, Any]]:
     up_axis = str(tf["up_axis"])
     yaw_90 = bool(tf["yaw_90"])
     sx, sy, sz = tf["scales"]
@@ -569,7 +963,11 @@ def build_visual_parts(
         ckey = (int(round(c[0] * 50)), int(round(c[1] * 50)), int(round(c[2] * 50)))
         grp = by_color.get(ckey)
         if grp is None:
-            grp = {"color": [round(float(c[0]), 4), round(float(c[1]), 4), round(float(c[2]), 4)], "verts": [], "faces": []}
+            grp = {
+                "color": [round(float(c[0]), 4), round(float(c[1]), 4), round(float(c[2]), 4)],
+                "verts": [],
+                "faces": [],
+            }
             by_color[ckey] = grp
         base_idx = len(grp["verts"])
         grp["verts"].extend(pr["vertices"])
@@ -632,7 +1030,9 @@ def _cuboid_part(
     }
 
 
-def _connected_components(prims: Sequence[dict[str, Any]]) -> list[tuple[list[Vec3], list[Tri], Vec3]]:
+def _connected_components(
+    prims: Sequence[dict[str, Any]],
+) -> list[tuple[list[Vec3], list[Tri], Vec3]]:
     """Split triangle soup into connected triangle islands (recovers individual convex hulls)."""
     out: list[tuple[list[Vec3], list[Tri], Vec3]] = []
     for pr in prims:
@@ -704,7 +1104,11 @@ def build_collision_parts_from_decomp_glb(
         xs = [v[0] for v in dv]
         ys = [v[1] for v in dv]
         zs = [v[2] for v in dv]
-        if len(dv) < 4 or len(df) < 4 or min(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)) < 8e-4:
+        if (
+            len(dv) < 4
+            or len(df) < 4
+            or min(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)) < 8e-4
+        ):
             parts.append(
                 _cuboid_part(
                     f"col_{idx:02d}",
@@ -801,9 +1205,7 @@ def build_voxel_collision_parts(
             iy1 += 1
         iz1 = iz0
         while all(
-            (x, y, iz1 + 1) in remaining
-            for x in range(ix0, ix1 + 1)
-            for y in range(iy0, iy1 + 1)
+            (x, y, iz1 + 1) in remaining for x in range(ix0, ix1 + 1) for y in range(iy0, iy1 + 1)
         ):
             iz1 += 1
         for x in range(ix0, ix1 + 1):
@@ -832,7 +1234,12 @@ def build_voxel_collision_parts(
                 continue
             sc = surf.get("center")
             ss = surf.get("size")
-            if isinstance(sc, (list, tuple)) and len(sc) == 3 and isinstance(ss, (list, tuple)) and len(ss) >= 2:
+            if (
+                isinstance(sc, (list, tuple))
+                and len(sc) == 3
+                and isinstance(ss, (list, tuple))
+                and len(ss) >= 2
+            ):
                 scx, scy, scz = float(sc[0]), float(sc[1]), float(sc[2])
                 shx, shy = float(ss[0]) / 2.0, float(ss[1]) / 2.0
                 if (
@@ -949,10 +1356,18 @@ def extract_cavity_profile(
             h0 = height[ix][iy]
             if h0 is None:
                 continue
-            m_px = max((height[x][iy] for x in range(ix + 1, n) if height[x][iy] is not None), default=h0)
-            m_nx = max((height[x][iy] for x in range(0, ix) if height[x][iy] is not None), default=h0)
-            m_py = max((height[ix][y] for y in range(iy + 1, n) if height[ix][y] is not None), default=h0)
-            m_ny = max((height[ix][y] for y in range(0, iy) if height[ix][y] is not None), default=h0)
+            m_px = max(
+                (height[x][iy] for x in range(ix + 1, n) if height[x][iy] is not None), default=h0
+            )
+            m_nx = max(
+                (height[x][iy] for x in range(0, ix) if height[x][iy] is not None), default=h0
+            )
+            m_py = max(
+                (height[ix][y] for y in range(iy + 1, n) if height[ix][y] is not None), default=h0
+            )
+            m_ny = max(
+                (height[ix][y] for y in range(0, iy) if height[ix][y] is not None), default=h0
+            )
             enc = min(m_px, m_nx, m_py, m_ny) - h0
             if enc > 0.0:
                 enclosure[ix][iy] = enc
@@ -1049,7 +1464,10 @@ def extract_cavity_profile(
 
     return {
         "center_xy": [round(cx, 5), round(cy, 5)],
-        "well_size_xy": [round(min(well_sx, 2.0 * opening_r * 0.92), 5), round(min(well_sy, 2.0 * opening_r * 0.92), 5)],
+        "well_size_xy": [
+            round(min(well_sx, 2.0 * opening_r * 0.92), 5),
+            round(min(well_sy, 2.0 * opening_r * 0.92), 5),
+        ],
         "well_radius_m": round(well_r, 5),
         "opening_radius_m": round(max(opening_r, well_r + 0.004), 5),
         "well_bottom_z": round(well_bottom_z, 5),
@@ -1091,7 +1509,15 @@ def _try_coacd_collision_parts(
         v_list = [[round(float(p[0]), 6), round(float(p[1]), 6), round(float(p[2]), 6)] for p in hv]
         f_list = [[int(t[0]), int(t[1]), int(t[2])] for t in hf]
         if len(v_list) >= 4 and len(f_list) >= 4:
-            out.append({"name": f"col_{idx:02d}", "role": "collision", "color": rgb, "vertices": v_list, "faces": f_list})
+            out.append(
+                {
+                    "name": f"col_{idx:02d}",
+                    "role": "collision",
+                    "color": rgb,
+                    "vertices": v_list,
+                    "faces": f_list,
+                }
+            )
     return out or None
 
 
@@ -1123,7 +1549,13 @@ def build_concave_vessel_collision_parts(
     for z_lv in (z_ext_min, z_well):
         for k in range(n_fl):
             ang = k * (2.0 * math.pi / n_fl)
-            fl_verts.append([round(cx + r_fl * math.cos(ang), 6), round(cy + r_fl * math.sin(ang), 6), round(z_lv, 6)])
+            fl_verts.append(
+                [
+                    round(cx + r_fl * math.cos(ang), 6),
+                    round(cy + r_fl * math.sin(ang), 6),
+                    round(z_lv, 6),
+                ]
+            )
     fl_faces: list[list[int]] = []
     for k in range(1, n_fl - 1):
         fl_faces.append([0, k + 1, k])
@@ -1132,7 +1564,15 @@ def build_concave_vessel_collision_parts(
         kn = (k + 1) % n_fl
         fl_faces.append([k, kn, n_fl + kn])
         fl_faces.append([k, n_fl + kn, n_fl + k])
-    parts.append({"name": "col_well_floor", "role": "collision", "color": rgb, "vertices": fl_verts, "faces": fl_faces})
+    parts.append(
+        {
+            "name": "col_well_floor",
+            "role": "collision",
+            "color": rgb,
+            "vertices": fl_verts,
+            "faces": fl_faces,
+        }
+    )
 
     # 2) `n_sectors` smooth beveled convex wall wedges around `(cx, cy)`
     ns = max(8, int(n_sectors))
@@ -1141,12 +1581,18 @@ def build_concave_vessel_collision_parts(
     r_in_top = max(r_in_bot + 0.002, r_open - 0.35 * wall_th)
     r_out_top = max(r_in_top + 0.005, r_outer)
     wedge_faces = [
-        [0, 1, 2], [0, 2, 3],  # bottom
-        [4, 6, 5], [4, 7, 6],  # top
-        [0, 4, 5], [0, 5, 1],  # inner bevel face (smooth conical slope!)
-        [3, 2, 6], [3, 6, 7],  # outer wall
-        [0, 3, 7], [0, 7, 4],  # sector side 0
-        [1, 5, 6], [1, 6, 2],  # sector side 1
+        [0, 1, 2],
+        [0, 2, 3],  # bottom
+        [4, 6, 5],
+        [4, 7, 6],  # top
+        [0, 4, 5],
+        [0, 5, 1],  # inner bevel face (smooth conical slope!)
+        [3, 2, 6],
+        [3, 6, 7],  # outer wall
+        [0, 3, 7],
+        [0, 7, 4],  # sector side 0
+        [1, 5, 6],
+        [1, 6, 2],  # sector side 1
     ]
     for s_idx in range(ns):
         a0 = s_idx * (2.0 * math.pi / ns)
@@ -1163,7 +1609,15 @@ def build_concave_vessel_collision_parts(
             [round(cx + r_out_top * c1, 6), round(cy + r_out_top * s1, 6), round(z_rim, 6)],
             [round(cx + r_out_top * c0, 6), round(cy + r_out_top * s0, 6), round(z_rim, 6)],
         ]
-        parts.append({"name": f"col_wall_{s_idx:02d}", "role": "collision", "color": rgb, "vertices": wv, "faces": wedge_faces})
+        parts.append(
+            {
+                "name": f"col_wall_{s_idx:02d}",
+                "role": "collision",
+                "color": rgb,
+                "vertices": wv,
+                "faces": wedge_faces,
+            }
+        )
 
     # 3) Exterior appendages outside the bowl ring (e.g. frying pan handle, pot/mug ear handles)
     ext_pts_by_quad: dict[int, list[Vec3]] = {}
@@ -1231,7 +1685,9 @@ def convert_glb_to_geometry(
         )
         col_method = "decomp_glb"
     else:
-        coacd_parts = _try_coacd_collision_parts(aligned, color=fallback_color) if prefer_coacd else None
+        coacd_parts = (
+            _try_coacd_collision_parts(aligned, color=fallback_color) if prefer_coacd else None
+        )
         if coacd_parts:
             collision_parts = coacd_parts
             col_method = "coacd"

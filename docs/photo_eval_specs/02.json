@@ -1,0 +1,127 @@
+{
+  "schema_version": "scene_factory.photo_eval_spec.v1",
+  "case_id": "02",
+  "title": "木桌长方形白托盘、双黑餐巾与左右双深碗甜点",
+  "image_relpath": "outputs/external_test_images/02_real_tray_dual_bowls.png",
+  "image_sha256": "aee9cccb0e2462f8d03da190ed68ff152cc8a1efa24a88ae3a42db998cab2768",
+  "image_size": [960, 540],
+  "blind_prompt": "Reconstruct a physically interactive, movable 3D tabletop scene matching this photograph.",
+  "anchor": {
+    "role_id": "tray",
+    "aliases": ["tray", "platter", "board", "serving_tray"],
+    "bbox_norm": [0.05, 0.10, 0.95, 0.88],
+    "photo_visible_bbox_norm": [0.05, 0.10, 0.95, 0.88],
+    "target_width_ratio": 0.90,
+    "max_width_error": 0.10
+  },
+  "objects": [
+    {
+      "role_id": "tray",
+      "category": "tray",
+      "aliases": ["tray", "platter", "board", "serving_tray"],
+      "bbox_norm": [0.05, 0.10, 0.95, 0.88],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "proxy_note": "本地库暂无白色浅沿陶瓷长托盘网格，允许以米制尺寸精确薄盒代理并记录近似替代",
+      "must_not_clip": true
+    },
+    {
+      "role_id": "napkin_0",
+      "category": "napkin",
+      "aliases": ["napkin_0", "napkin_left", "left_napkin", "mat_0", "cloth_0"],
+      "bbox_norm": [0.15, 0.20, 0.48, 0.78],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "bowl_0",
+      "category": "bowl",
+      "aliases": ["bowl_0", "left_bowl", "bowl_left", "ramekin_0", "ramekin_left"],
+      "bbox_norm": [0.13, 0.11, 0.40, 0.57],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "icecream",
+      "category": "food",
+      "aliases": ["icecream", "ice_cream", "scoop", "dessert_left", "vanilla", "ball"],
+      "bbox_norm": [0.17, 0.20, 0.32, 0.45],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "napkin_1",
+      "category": "napkin",
+      "aliases": ["napkin_1", "napkin_right", "right_napkin", "mat_1", "cloth_1"],
+      "bbox_norm": [0.52, 0.20, 0.84, 0.75],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    },
+    {
+      "role_id": "bowl_1",
+      "category": "bowl",
+      "aliases": ["bowl_1", "right_bowl", "bowl_right", "ramekin_1", "ramekin_right", "casserole"],
+      "bbox_norm": [0.54, 0.12, 0.86, 0.80],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": true,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "crumble",
+      "category": "food",
+      "aliases": ["crumble", "baked_dessert", "dessert_right", "cobbler", "tart", "cake", "pastry"],
+      "bbox_norm": [0.55, 0.22, 0.84, 0.69],
+      "key_instance": true,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": true
+    },
+    {
+      "role_id": "fruit",
+      "category": "food",
+      "aliases": ["fruit", "berry", "physalis", "garnish", "cherry", "orange_fruit", "topping"],
+      "bbox_norm": [0.72, 0.39, 0.84, 0.64],
+      "key_instance": false,
+      "required_movable": true,
+      "is_main_vessel_or_utensil": false,
+      "must_not_clip": false
+    }
+  ],
+  "confirmed_relations": [
+    {"subject": "tray", "relation": "on", "target": "table_or_floor"},
+    {"subject": "bowl_0", "relation": "on", "target": "napkin_0|tray"},
+    {"subject": "bowl_1", "relation": "on", "target": "napkin_1|tray"},
+    {"subject": "icecream", "relation": "inside", "target": "bowl_0"},
+    {"subject": "crumble", "relation": "inside", "target": "bowl_1"}
+  ],
+  "lift_checks": [
+    {
+      "name": "lift_left_bowl_carries_icecream_right_bowl_stays",
+      "target": "bowl_0",
+      "stationary": ["bowl_1", "tray"],
+      "carried": ["icecream"],
+      "lift_height_m": 0.12
+    },
+    {
+      "name": "lift_right_bowl_carries_crumble_left_bowl_stays",
+      "target": "bowl_1",
+      "stationary": ["bowl_0", "tray"],
+      "carried": ["crumble"],
+      "lift_height_m": 0.12
+    }
+  ],
+  "unconfirmable_whitelist": [
+    "黑色餐巾按刚性薄垫近似（不做柔性布料形变仿真），碗可支撑于餐巾或直接透传至托盘",
+    "右侧烤甜点底部厚度与姑鸟果外叶软组织不可见，允许甜点顶面叠加球/椭球水果装饰近似"
+  ]
+}

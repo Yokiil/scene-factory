@@ -1,33 +1,39 @@
-# 从桌面照片生成 3D 场景
+# 从桌面照片生成与评测可交互 3D 场景
 
-## 1. 识图、复核与保存布局
+## 1. 识图、复核与保存布局（`assemble-photo`）
 
-在项目根目录使用装有项目和 MuJoCo 的 Python。下面的 `--infer` 会将照片发给已配置的多模态模型，可能产生费用。模型需要支持工具调用。默认最多两轮。首轮生成布局，本地装配后把原图、主体局部标尺、可用的模拟渲染、投影中心偏差及物理报告交给模型复核。若首轮装配失败，则反馈错误用于修复。用 `--photo-turns 1` 做单轮基线，`--photo-turns 3` 允许再修一次；底层网络重试另计。`attempts.json` 保存各轮候选和错误，`layout.json` 保存选中布局，可离线重放。每次测试建议用不同输出目录。
+在项目根目录使用装有项目和 MuJoCo（`>=3.3,<3.4`）的 Python。下面的 `--infer` 会将照片发给已配置的多模态模型，默认最多两轮：首轮调用 `plan_photo` 输出完整实例框、角色与支撑关系；本地装配与物理沉降后，自动打包**原图、锚点局部 UV 标尺裁剪图、当前仿真视图、重投影中心偏差及物理审计报告**交给模型复核。用 `--photo-turns 1` 做单轮基线，`--photo-turns 3` 允许再修一次；`attempts.json` 保存各轮候选、指标与错误，`layout.json` 保存最优轮布局供离线确定性重放（`turn_progression` 记录首轮与选中轮对比）。支持 `--no-render` 在无离屏 OpenGL 环境下完成纯物理与 GLB 验收。
 
 ```powershell
 python -m scene_factory assemble-photo --image .\photo.png --infer --output .\outputs\my_photo
 ```
 
-已有 `generate` 多轮模式仍可用。加 `--image` 会生成对照和 GLB。`--require-dynamic mug` 可指定必须可动的物体名，可多次使用。`--allow-static` 适用于纯静态布景，静态结果不进入训练导出。旧版未带新验收记录的 Trace 也会被默认排除。
+已有 `generate` 多轮 Agent 模式同样可用（`edit_object` 支持 `move` / `remove` / `replace` 原位保内容物替换容器）。`--require-dynamic mug` 可重复指定必须可动的刚体名；`--allow-static` 仅放宽纯静态装饰场景的可动性要求，不放宽穿模检查，且静态场景 `training_eligible = False` 绝不进入 SFT 训练导出。
 
-## 2. 本地装配与检查
+## 2. 本地确定性装配与五件套交付产物
 
-下面的命令只读本地文件。示例图保存在开发机的 `outputs/external_test_images`，未纳入 Git。`docs/photo_layouts` 里的三个文件是手工标注，示范如何复现样片。这些图片没有用于测试在线模型识别率。
+示例实拍图保存在本地 `outputs/external_test_images`（Git 忽略）。`docs/photo_layouts/01..03.json` 是手工示范布局，用于离线确定性重放验收：
 
 ```powershell
 python -m scene_factory assemble-photo --image outputs/external_test_images/03_real_cafe_multilayer_breakfast.png --layout docs/photo_layouts/03.json --output outputs/replay_03
 ```
 
-`items` 按支撑顺序填写。网格资产和 `shape:ellipsoid:0.08x0.04x0.02` 等近似体可以混排，尺寸为米制全长。`surface_xy` 是相对支撑中心的米制偏移。`camera.anchor` 指向已放置的主体，`bbox_norm` 使用左上角为原点的归一化左右边界，按左、上、右、下排列。`azimuth_deg` 指定相机方位角（默认 -90° 正面，-45° 右前方），单个圆盘框不能确定方位角。圆形水平器皿可用长短轴估计俯角，其他形状建议给 `elevation_deg`。相机尺度依赖已知物体尺寸。
+每次运行统一输出标准五件套交付包：
+- **`scene.xml`**：可独立由 MuJoCo 打开的自包含 MJCF，保留 `<freejoint/>` 可动刚体、多凸包内腔碰撞体、合理质量与拟合相机 `cam_overview`。
+- **`scene.glb`**：自包含米制、Y 向上（glTF 2.0 标准）展示与编辑模型。库内网格资产直接从源 `.glb` 无损提取原始高细节几何、法线、`TEXCOORD_0` UV 与内嵌纹理贴图，并在节点 `extras` 中记录 `object_id`、`asset_id` 与 Z-up↔Y-up 变换契约；库外 `shape:box|ellipsoid|cylinder:WxDxH` 近似体支持 `material_crop` 单面原图色块贴图（减弱局部光照渐变）。导出后自动调用 `verify_glb_roundtrip` 从磁盘重读校验节点完整性与刚体中心对齐误差（`<= 2cm`）。
+- **`comparison.png` 与 `views/`**：含同原图宽高比对照图 `comparison.png`，以及 `views/main.png`（主视角）、`views/left_30.png`（左偏 30°）、`views/right_30.png`（右偏 30°）、`views/topdown.png`（俯视）与 `views/reprojection_overlay.png`（三维刚体 2D 重投影框 vs 参考框对比叠层）。
+- **`scene_graph.json`**：逐件记录资产来源（`library_mesh` vs `shape_proxy`）、二维框证据、尺度依据、世界位姿、支撑确认状态、可动性、置信度与未决项。
+- **`quality.json`**：汇总 Physics Review V2 物理报告、相机内外参 `camera_params`、重投影 IoU/中心偏差/主锚点宽度占比误差/裁切告警 `reprojection`、GLB 回读核验 `glb_roundtrip` 以及粗略代理清单（若主要器皿/餐具仍使用 `shape:*` 粗代理则记入 `proxy_main_objects`，并将 `max_visual_grade` 封顶为 `"medium"`）。
 
-自动识图以 `bbox_norm` 或 `surface_uv` 为主。与主体共享支撑面的物体按透视射线求交，容器内物体使用归一化相对位置和凹腔联合排布。显式提供的手工 `surface_xy` 仍保留。近圆柱两直径相差不超过 2% 或 0.1 毫米时取均值。`--require-dynamic` 可重复指定，照片复核不能把已声明可动的对象冻结。`center_offsets_right_down` 是模拟几何中心相对模型自报图片框的归一化投影偏差，非人工真值或识别率。
+## 3. 评测端隔离的纯图片盲测（`eval-photo`）
 
-`material_crop` 从原图提取一块材质贴到近似体，立式盒子贴局部 -Y 正面，其余近似体主要贴上表面。系统会减弱较大色块的亮度渐变，但不会恢复完全无阴影的纹理。贴图随 GLB 保存，分享前请核对裁剪区域。MJCF 使用简化颜色。桌面材质、隐藏面及食品轮廓均为估计。咖啡按固体近似，不做液体仿真。
+`docs/photo_eval_specs/01..03.json` 存放评测端专用标注（原图 SHA-256、关键实例与参考 2D 框、主盘宽度占比目标、可确认的 `on`/`inside` 关系、`verify_lift_separation` 独立抬升分离动作及不可确认遮挡白名单）。
 
-## 3. 查看成品
-
-- 用 Blender 导入 `scene.glb`，按物体名编辑。文件为米制、Y 向上。无限平面及透明碰撞代理不参与展示。原始资产的完整 PBR 材质未恢复。
-- `scene.xml` 用于 MuJoCo，`scene_graph.json` 记录物体来源、变换和预期支撑。`comparison.png` 对比输入照片与 MuJoCo 渲染。`quality.json` 给出实际接触、未确认的支撑、近似体和物理检查状态。查看器必须有可用的离屏 GL 环境才能生成图片。
-- `assemble-photo` 在无特殊报错但物理未通过、支撑未确认或交付不完整时返回 2。物理通过不代表视觉合格。默认训练导出只认证物理结果，不认证外观。
-
-静态交叉检查针对独立固定结构的可碰撞几何，忽略同一固定结构内部；默认穿透阈值为 5 毫米。支撑关系根据最后 8 步中至少一半采样出现的受力接触及法线方向判定。`--allow-static` 只放宽纯静态任务的可动性要求，不放宽穿模检查。旧轨迹不具备新版物理审计标记，需要重新验证。
+- **在线纯图片盲测**（严格隔离：模型仅接收原始 PNG 与通用任务指令，绝不接触 `photo_eval_specs` 或 `photo_layouts`；所有失败运行均保留在分母与 `REPORT.md` 中）：
+  ```powershell
+  python -m scene_factory eval-photo --model gpt-6.2-sol --runs 1 --photo-turns 2 --output outputs/blind_eval
+  ```
+- **离线示范布局重放验收**：
+  ```powershell
+  python -m scene_factory eval-photo --layout-replay docs/photo_layouts --output outputs/replay_eval
+  ```
