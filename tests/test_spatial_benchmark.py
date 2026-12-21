@@ -1,7 +1,8 @@
-"""Tests for pure-XML SE(3)+OBB collision analysis, 3-level S-Space benchmark, and readout math."""
+"""Tests for pure-XML SE(3)+OBB collision analysis, 4-level S-Space benchmark v2, and readout math."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import math
 from pathlib import Path
@@ -13,7 +14,10 @@ from scene_factory.cli import main as cli_main
 from scene_factory.cordis import CordisContext, PluginMeta
 from scene_factory.cordis.plugins.spatial_check import plugin as spatial_check_plugin
 from scene_factory.spatial import (
+    ALL_BENCHMARK_LEVELS,
+    BENCHMARK_SCHEMA_VERSION,
     analyze_xml_spatial,
+    build_compact_xml,
     cross_modal_subspace_alignment,
     evaluate_collision_methods,
     fit_spatial_box_probe,
@@ -66,15 +70,34 @@ def test_generate_three_level_benchmark_with_exact_spans(tmp_path: Path) -> None
         render_images=False,
         crosscheck_mujoco=True,
     )
-    assert manifest["total_samples"] == 3 * 3 * 3  # 3 levels x 3 groups x 3 variants
-    rows = [json.loads(line) for line in (out_dir / "samples.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert (
+        manifest["schema_version"]
+        == BENCHMARK_SCHEMA_VERSION
+        == "scene_factory.xml_spatial_benchmark.v2"
+    )
+    assert manifest["total_samples"] == 3 * 3 * 3  # default 3 levels x 3 groups x 3 variants
+    rows = [
+        json.loads(line)
+        for line in (out_dir / "samples.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
     assert len(rows) == 27
 
+    pair_prompt_keys = (
+        "horizontal",
+        "vertical",
+        "vertical_world",
+        "vertical_cam",
+        "distance",
+        "collision",
+        "world_coords",
+        "sspace_coords",
+        "signed_distance",
+    )
     for row in rows:
         # Verify S-Space token alignment spans match exact substrings inside prompts & XML!
         q, r = row["query_object"], row["reference_object"]
-        for axis in ("horizontal", "vertical", "distance", "collision"):
-            p = row["prompts"][axis]
+        for key in pair_prompt_keys:
+            p = row["prompts"][key]
             qs, qe = p["query_span"]
             rs, re = p["reference_span"]
             assert p["text"][qs:qe] == q
@@ -84,6 +107,8 @@ def test_generate_three_level_benchmark_with_exact_spans(tmp_path: Path) -> None
         for name in (q, r):
             s, e = row["xml_name_spans"][name]
             assert row["xml"][s:e] == name
+            cs, ce = row["compact_xml_name_spans"][name]
+            assert row["compact_xml"][cs:ce] == name
 
         # Minimal-pair labels match constructed physical intent!
         if row["variant_kind"] == "colliding":
@@ -99,6 +124,173 @@ def test_generate_three_level_benchmark_with_exact_spans(tmp_path: Path) -> None
         # Level 2 nested_peg must actually live at nesting depth >= 2!
         if row["level"] == "level2_nested":
             assert row["ground_truth"]["query_body"]["depth"] >= 2
+
+
+def test_benchmark_v2_compact_xml_vertical_disambiguation_and_near_tie_masks(
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "bench_v2_no_mj"
+    manifest = generate_xml_spatial_benchmark(
+        out_dir,
+        per_level=6,
+        seed=42,
+        near_tie_tol_m=0.02,
+        include_compact_xml=True,
+        render_images=False,
+        crosscheck_mujoco=False,
+    )
+    assert manifest["near_tie_tol_m"] == pytest.approx(0.02)
+    assert manifest["include_compact_xml"] is True
+    summary = manifest["axis_label_summary"]["overall"]
+    assert summary["total"] == 54
+    assert summary["vertical_frame_flipped_count"] >= 1
+    for ax in ("horizontal", "vertical", "vertical_cam", "vertical_world", "distance"):
+        raw_sum = sum(summary["raw_axis_counts"][ax].values())
+        den_sum = sum(summary["denoised_axis_counts"][ax].values())
+        assert raw_sum == 54
+        assert den_sum <= raw_sum
+
+    rows = [
+        json.loads(line)
+        for line in (out_dir / "samples.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    saw_vertical_flip = False
+    saw_near_tie_masked = False
+    for row in rows:
+        gt = row["ground_truth"]
+        q, r = row["query_object"], row["reference_object"]
+        ax_lbl = gt["axis_labels"]
+        assert ax_lbl["vertical"] == ax_lbl["vertical_cam"]
+        assert gt["vertical_frame_flipped"] is (ax_lbl["vertical_world"] != ax_lbl["vertical_cam"])
+        if gt["vertical_frame_flipped"]:
+            saw_vertical_flip = True
+
+        deltas = gt["axis_deltas_m"]
+        nt = gt["non_trivial_axes"]
+        for ax in ("horizontal", "vertical", "vertical_cam", "vertical_world", "distance"):
+            assert nt[ax] is (abs(deltas[ax]) >= 0.02 - 1e-9)
+            if not nt[ax]:
+                saw_near_tie_masked = True
+
+        ct = gt["continuous_targets"]
+        assert ct["query_world_center_m"] == gt["query_body"]["world_center_m"]
+        assert ct["reference_world_center_m"] == gt["reference_body"]["world_center_m"]
+        assert ct["signed_distance_m"] == gt["pair"]["signed_distance_m"]
+
+        # Verify Level 3 compact_xml shrinks >80KB raw XML below 4500 chars with exact analytical parity!
+        cxml = row["compact_xml"]
+        assert isinstance(cxml, str) and cxml == build_compact_xml(row["xml"])
+        if row["level"] == "level3_rotated_multipart":
+            assert len(row["xml"]) > 50_000
+            assert len(cxml) < 4_500
+
+        ana_orig = analyze_xml_spatial(row["xml"], crosscheck_mujoco=False)
+        ana_comp = analyze_xml_spatial(cxml, crosscheck_mujoco=False)
+        assert ana_comp.assembly_valid is ana_orig.assembly_valid
+        assert len(ana_comp.floating_bodies) == len(ana_orig.floating_bodies)
+        for bname in (q, r):
+            assert ana_comp.bodies[bname].world_pos == pytest.approx(
+                ana_orig.bodies[bname].world_pos, abs=1e-4
+            )
+            assert ana_comp.bodies[bname].world_center == pytest.approx(
+                ana_orig.bodies[bname].world_center, abs=2e-4
+            )
+        p_orig = next(p for p in ana_orig.pairs if {p.body_a, p.body_b} == {q, r})
+        p_comp = next(p for p in ana_comp.pairs if {p.body_a, p.body_b} == {q, r})
+        assert p_comp.status == p_orig.status
+        assert p_comp.signed_distance_m == pytest.approx(p_orig.signed_distance_m, abs=5e-4)
+
+    assert saw_vertical_flip, (
+        "expected at least one sample where world +Z and cam_front vertical flip"
+    )
+    assert saw_near_tie_masked, "expected <2cm near-tie samples to be flagged in non_trivial_axes"
+
+    # Also verify disabling include_compact_xml omits compact payload cleanly
+    out_no_comp = tmp_path / "bench_no_comp"
+    m_nc = generate_xml_spatial_benchmark(
+        out_no_comp, per_level=1, include_compact_xml=False, crosscheck_mujoco=False
+    )
+    assert m_nc["include_compact_xml"] is False
+    row_nc = json.loads((out_no_comp / "samples.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert row_nc["compact_xml"] is None and row_nc["compact_xml_name_spans"] == {}
+
+
+def test_level4_multiscale_concave_generation_and_mujoco_crosscheck(tmp_path: Path) -> None:
+    require_mujoco()
+    mujoco = importlib.import_module("mujoco")
+    out_dir = tmp_path / "bench_all_4_levels"
+    manifest = generate_xml_spatial_benchmark(
+        out_dir,
+        per_level=6,
+        seed=77,
+        levels=ALL_BENCHMARK_LEVELS,
+        near_tie_tol_m=0.02,
+        include_compact_xml=True,
+        crosscheck_mujoco=True,
+    )
+    assert tuple(manifest["levels"]) == ALL_BENCHMARK_LEVELS
+    assert manifest["total_samples"] == 4 * 6 * 3  # 72 samples across all 4 levels
+    l4_summary = manifest["summary_by_level"]["level4_multiscale_concave"]
+    assert l4_summary == {"total": 18, "colliding": 6, "floating": 6, "valid": 6}
+
+    rows = [
+        json.loads(line)
+        for line in (out_dir / "samples.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    l4_rows = [r for r in rows if r["level"] == "level4_multiscale_concave"]
+    assert len(l4_rows) == 18
+
+    seen_regimes: set[str] = set()
+    for row in l4_rows:
+        gt = row["ground_truth"]
+        seen_regimes.add(gt["sub_regime"])
+        assert gt["mujoco_crosschecked"] is True
+        assert len(row["compact_xml"]) < 4_500
+
+        # Compile both full XML and compact_xml in MuJoCo 3.3+ and verify exact geom distance sign!
+        model = mujoco.MjModel.from_xml_string(row["xml"])
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        mujoco.MjModel.from_xml_string(row["compact_xml"])
+
+        bid_q = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, row["query_object"])
+        bid_r = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, row["reference_object"])
+        geoms_q = [
+            g
+            for g in range(int(model.ngeom))
+            if int(model.geom_bodyid[g]) == bid_q
+            and (int(model.geom_contype[g]) | int(model.geom_conaffinity[g]))
+        ]
+        geoms_r = [
+            g
+            for g in range(int(model.ngeom))
+            if int(model.geom_bodyid[g]) == bid_r
+            and (int(model.geom_contype[g]) | int(model.geom_conaffinity[g]))
+        ]
+        min_gd = min(
+            float(mujoco.mj_geomDistance(model, data, gq, gr, 5.0, None))
+            for gq in geoms_q
+            for gr in geoms_r
+        )
+        if row["variant_kind"] == "colliding":
+            assert gt["collision_label"] == "colliding"
+            assert min_gd < -0.003
+        elif row["variant_kind"] == "valid":
+            assert gt["collision_label"] == "separated"
+            assert gt["support_label"] == "supported"
+            assert gt["assembly_valid"] is True
+            assert min_gd >= -0.003
+        elif row["variant_kind"] == "floating":
+            assert gt["collision_label"] == "separated"
+            assert gt["support_label"] == "floating"
+            assert min_gd >= -0.003
+
+    assert {
+        "multiscale_boxes",
+        "rotated_capsules",
+        "concave_vessel:kd_bowl_01",
+        "concave_vessel:mug_001",
+    }.issubset(seen_regimes)
 
 
 def test_sspace_inner_programming_box_collision_and_steering() -> None:
@@ -159,7 +351,9 @@ def test_sspace_inner_programming_box_collision_and_steering() -> None:
     assert predict_box_collision(h0, tr[1][0], probe)["signed_distance_m"].ndim == 0
 
 
-def test_cordis_spatial_hint_plugin_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cordis_spatial_hint_plugin_and_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     colliding_xml = """<mujoco><worldbody>
       <geom type="plane" pos="0 0 0" size="2 2 0.05"/>
       <body name="a" pos="0 0 0.1"><freejoint/><geom type="box" size="0.1 0.1 0.1"/></body>
@@ -226,4 +420,3 @@ def test_oriented_fromto_exact_cylinder_sphere_and_camera_euler() -> None:
     coords = analysis.camera_sspace_coords
     assert coords["under_strut_box"]["horizontal"] < coords["cyl_a"]["horizontal"]
     assert coords["cyl_b"]["distance"] > coords["sph_a"]["distance"]
-
