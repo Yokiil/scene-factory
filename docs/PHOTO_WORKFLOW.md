@@ -27,11 +27,11 @@ python -m scene_factory assemble-photo --image outputs/external_test_images/03_r
 
 ## 3. 评测端隔离的纯图片盲测（`eval-photo`）
 
-`docs/photo_eval_specs/01..03.json` 存放评测端专用标注（原图 SHA-256、关键实例与参考 2D 框、主盘宽度占比目标、可确认的 `on`/`inside` 关系、`verify_lift_separation` 独立抬升分离动作及不可确认遮挡白名单）。
+`docs/photo_eval_specs/01..03.json` 存放评测端专用标注（原图 SHA-256、关键实例与参考 2D 框、主盘宽度占比目标、可确认的 `on`/`inside` 关系、`verify_lift_separation` 独立抬升分离动作及不可确认遮挡白名单）。装配管线内置全通用的前景刚体主锚点优选、15 步 3D 针孔重投影宽度/中心闭环 `fit_camera`、`bbox_norm` 权威射线投影与视在尺度校准、主器皿 `shape:*` 自动网格升级、斜视角杯碟支撑拓扑归并及根部台面防穿模/弧面滚动摩擦真平衡落盘；评测器支持 `<=3` 跳有向物理传递支撑链（如 `food -> napkin -> plate`）与精确最大权二分图实例配对。
 
-- **在线纯图片盲测**（严格隔离：模型仅接收原始 PNG 与通用任务指令，绝不接触 `photo_eval_specs` 或 `photo_layouts`；所有失败运行均保留在分母与 `REPORT.md` 中）：
+- **在线纯图片盲测**（严格隔离：模型仅接收原始 PNG 与通用任务指令，绝不接触 `photo_eval_specs` 或 `photo_layouts`；建议 `--runs 3` 每张图独立盲跑 3 次，所有失败运行均保留在分母与 `REPORT.md` 中）：
   ```powershell
-  python -m scene_factory eval-photo --model gpt-6.2-sol --runs 1 --photo-turns 2 --output outputs/blind_eval
+  python -m scene_factory eval-photo --model gpt-6.2-sol --runs 3 --photo-turns 2 --output outputs/blind_eval
   ```
 - **离线示范布局重放验收**：
   ```powershell

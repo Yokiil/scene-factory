@@ -580,3 +580,192 @@ def test_cli_eval_photo_and_benchmark_xml_v2_flags(
     ev_out = json.loads(capsys.readouterr().out)
     assert ev_out["overall"]["first_run_pass_rate"] == 1.0
     assert (eval_out / "REPORT.md").is_file()
+
+
+def test_eval_photo_transitive_support_and_multi_item_matching(tmp_path: Path) -> None:
+    from scene_factory.core.eval_photo import (
+        _check_support_chain,
+        _match_objects,
+        evaluate_photo_reconstruction,
+    )
+    from scene_factory.core.image_ops import encode_rgb_png
+    from scene_factory.core.photo import assemble_photo
+    from scene_factory.core.verifier import is_mujoco_available
+
+    # 1. Pure-Python <=3-hop directed support graph checks
+    pairs = [
+        ("sandwich", "paper_napkin"),
+        ("paper_napkin", "floral_plate"),
+        ("floral_plate", "wood_tabletop"),
+        ("bun", "bacon"),
+        ("bacon", "sandwich"),
+        ("mug", "wood_tabletop"),
+    ]
+    d1, t1, c1 = _check_support_chain(pairs, "paper_napkin", {"floral_plate"}, max_hops=3)
+    assert d1 is True and t1 is True and c1 == ["paper_napkin", "floral_plate"]
+
+    d2, t2, c2 = _check_support_chain(pairs, "sandwich", {"floral_plate"}, max_hops=3)
+    assert d2 is False and t2 is True and c2 == ["sandwich", "paper_napkin", "floral_plate"]
+
+    d3, t3, c3 = _check_support_chain(pairs, "bacon", {"floral_plate"}, max_hops=3)
+    assert d3 is False and t3 is True and len(c3) == 4  # 3 hops: bacon -> sandwich -> napkin -> plate
+
+    # 4 hops exceeds max_hops=3
+    d4, t4, c4 = _check_support_chain(pairs, "bun", {"floral_plate"}, max_hops=3)
+    assert d4 is False and t4 is False and c4 == []
+
+    d_unrel, t_unrel, _ = _check_support_chain(pairs, "mug", {"floral_plate"}, max_hops=3)
+    assert d_unrel is False and t_unrel is False
+
+    # 2. Multi-food / multi-utensil / 1-based index matching without cross-stealing
+    spec_objs = [
+        {
+            "role_id": "bread_base",
+            "category": "food",
+            "aliases": ["bread_base", "bread", "bottom_bun", "roll_base", "sandwich"],
+            "bbox_norm": [0.14, 0.48, 0.61, 0.65],
+        },
+        {
+            "role_id": "bun",
+            "category": "food",
+            "aliases": ["bun", "top_bun", "roll_top", "roll", "bread_top"],
+            "bbox_norm": [0.14, 0.24, 0.62, 0.46],
+        },
+        {
+            "role_id": "bacon",
+            "category": "food",
+            "aliases": ["bacon", "meat", "ham"],
+            "bbox_norm": [0.18, 0.42, 0.61, 0.58],
+        },
+        {
+            "role_id": "knife",
+            "category": "knife",
+            "aliases": ["knife", "cutlery_knife"],
+            "bbox_norm": [0.12, 0.58, 0.22, 0.91],
+        },
+        {
+            "role_id": "fork",
+            "category": "fork",
+            "aliases": ["fork", "cutlery_fork"],
+            "bbox_norm": [0.17, 0.58, 0.24, 0.89],
+        },
+        {
+            "role_id": "bowl_0",
+            "category": "bowl",
+            "aliases": ["bowl_0", "left_bowl", "bowl_left"],
+            "bbox_norm": [0.13, 0.11, 0.40, 0.57],
+        },
+        {
+            "role_id": "bowl_1",
+            "category": "bowl",
+            "aliases": ["bowl_1", "right_bowl", "bowl_right"],
+            "bbox_norm": [0.54, 0.12, 0.86, 0.80],
+        },
+        {
+            "role_id": "sauce2",
+            "category": "bowl",
+            "aliases": ["sauce2", "sauce_cup_red", "ramekin_2"],
+            "bbox_norm": [0.35, 0.68, 0.50, 0.83],
+        },
+    ]
+    proj_boxes = {
+        "bun_bottom": {"bbox_norm": [0.15, 0.49, 0.60, 0.64], "is_background_support": False},
+        "top_bread": {"bbox_norm": [0.15, 0.25, 0.61, 0.45], "is_background_support": False},
+        "paper_napkin": {"bbox_norm": [0.18, 0.42, 0.61, 0.58], "is_background_support": False},
+        "dining_fork": {"bbox_norm": [0.16, 0.58, 0.23, 0.90], "is_background_support": False},
+        "bowl_1": {"bbox_norm": [0.14, 0.12, 0.39, 0.56], "is_background_support": False},
+        "bowl_2": {"bbox_norm": [0.55, 0.13, 0.85, 0.79], "is_background_support": False},
+        "sauce_ramekin": {"bbox_norm": [0.34, 0.69, 0.49, 0.82], "is_background_support": False},
+        "tomato_sauce": {"bbox_norm": [0.35, 0.70, 0.48, 0.81], "is_background_support": False},
+    }
+    body_meta = {
+        "bun_bottom": {"asset_id": "shape:ellipsoid:0.12x0.08x0.03", "category": "", "is_proxy": True},
+        "top_bread": {"asset_id": "shape:ellipsoid:0.12x0.08x0.03", "category": "", "is_proxy": True},
+        "paper_napkin": {"asset_id": "shape:box:0.18x0.14x0.006", "category": "", "is_proxy": True},
+        "dining_fork": {"asset_id": "shape:box:0.025x0.18x0.015", "category": "", "is_proxy": True},
+        "bowl_1": {"asset_id": "bowl_001", "category": "bowl", "is_proxy": False},
+        "bowl_2": {"asset_id": "bowl_001", "category": "bowl", "is_proxy": False},
+        "sauce_ramekin": {"asset_id": "bowl_001", "category": "bowl", "is_proxy": False},
+        "tomato_sauce": {"asset_id": "shape:cylinder:0.07x0.07x0.014", "category": "", "is_proxy": True},
+    }
+    matched, extras = _match_objects(spec_objs, proj_boxes, body_meta, aspect=1.5)
+    assert matched["bread_base"] == "bun_bottom"
+    assert matched["bun"] == "top_bread"
+    assert "bacon" not in matched  # paper_napkin must not steal food
+    assert matched["fork"] == "dining_fork"
+    assert "knife" not in matched  # dining_fork must not steal knife
+    assert matched["bowl_0"] == "bowl_1"  # 1-based left bowl maps to left spec bowl_0
+    assert matched["bowl_1"] == "bowl_2"  # 1-based right bowl maps to right spec bowl_1
+    assert matched["sauce2"] == "sauce_ramekin"  # tomato_sauce filling must not steal bowl role
+    assert "paper_napkin" in extras
+
+    # 3. End-to-end MuJoCo transitive support check (`sandwich -> paper_napkin -> floral_plate`)
+    if not is_mujoco_available():
+        return
+    img_path = tmp_path / "pad_scene.png"
+    img_path.write_bytes(encode_rgb_png(64, 48, bytes([185, 155, 120] * (64 * 48))))
+    scene_dir = tmp_path / "pad_bundle"
+    layout = {
+        "items": [
+            {"asset_id": "plate_001", "name": "floral_plate", "support": "floor"},
+            {
+                "asset_id": "shape:box:0.13x0.13x0.008",
+                "name": "paper_napkin",
+                "support": "floral_plate",
+                "relation": "inside",
+            },
+            {
+                "asset_id": "shape:ellipsoid:0.08x0.06x0.035",
+                "name": "sandwich",
+                "support": "paper_napkin",
+                "relation": "on",
+            },
+        ],
+        "camera": {"anchor": "floral_plate", "bbox_norm": [0.22, 0.20, 0.78, 0.82]},
+    }
+    assemble_photo(img_path, layout, scene_dir, render=False)
+    spec = {
+        "case_id": "transitive_pad",
+        "title": "Transitive Napkin-on-Plate Support Check",
+        "image_size": [64, 48],
+        "anchor": {
+            "role_id": "plate",
+            "bbox_norm": [0.22, 0.20, 0.78, 0.82],
+            "target_width_ratio": 0.56,
+            "max_width_error": 0.15,
+        },
+        "objects": [
+            {
+                "role_id": "plate",
+                "category": "plate",
+                "aliases": ["plate", "floral_plate"],
+                "bbox_norm": [0.22, 0.20, 0.78, 0.82],
+                "key_instance": True,
+                "required_movable": True,
+                "is_main_vessel_or_utensil": True,
+            },
+            {
+                "role_id": "bread_base",
+                "category": "food",
+                "aliases": ["bread_base", "sandwich"],
+                "bbox_norm": [0.38, 0.36, 0.62, 0.64],
+                "key_instance": True,
+                "required_movable": True,
+                "is_main_vessel_or_utensil": False,
+            },
+        ],
+        "confirmed_relations": [
+            {"subject": "plate", "relation": "on", "target": "table_or_floor"},
+            {"subject": "bread_base", "relation": "inside", "target": "plate"},
+            {"subject": "bread_base", "relation": "on", "target": "plate"},
+        ],
+        "lift_checks": [],
+    }
+    card = evaluate_photo_reconstruction(scene_dir, spec, image_path=img_path)
+    assert card["relations"]["passed"] is True
+    assert card["relations"]["relation_accuracy"] == 1.0
+    inside_rel = card["relations"]["details"][1]
+    assert inside_rel["direct_support"] is False
+    assert inside_rel["transitive_support"] is True
+    assert inside_rel["support_chain"] == ["sandwich", "paper_napkin", "floral_plate"]
+

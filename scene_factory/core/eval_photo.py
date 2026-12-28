@@ -271,6 +271,145 @@ def _infer_body_mesh_and_asset(
     return out
 
 
+def _singular_word(tok: str) -> str:
+    if len(tok) < 4 or not tok.isalpha():
+        return tok
+    if tok.endswith("ies") and len(tok) > 4:
+        return tok[:-3] + "y"
+    if tok.endswith("ves") and len(tok) > 4:
+        stem = tok[:-3]
+        if stem.endswith("kni") or stem.endswith("hal") or stem.endswith("loa") or stem.endswith("lea"):
+            return (stem + "fe") if stem.endswith("kni") else (stem + "f")
+    if tok.endswith(("oes", "shes", "ches", "xes", "sses")):
+        return tok[:-2]
+    if tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
+        return tok[:-1]
+    return tok
+
+
+def _tokenize_name(name: str) -> tuple[list[str], list[str]]:
+    """Return `(alpha_singular_tokens, digit_tokens)` split from an identifier."""
+    import re
+
+    parts = [p for p in re.split(r"[^a-z0-9]+", name.lower()) if p]
+    alpha: list[str] = []
+    digits: list[str] = []
+    for part in parts:
+        for sub in re.findall(r"[a-z]+|\d+", part):
+            if sub.isdigit():
+                digits.append(sub)
+            else:
+                alpha.append(_singular_word(sub))
+    return alpha, digits
+
+
+def _max_weight_bipartite_match(
+    n_left: int,
+    n_right: int,
+    edges: Sequence[tuple[float, int, int]],
+) -> dict[int, int]:
+    """Exact maximum-weight bipartite matching via SPFA min-cost augmenting paths."""
+    # Graph nodes: 0 = source, 1..n_left = left, n_left+1..n_left+n_right = right, sink = last
+    sink = n_left + n_right + 1
+    total_nodes = sink + 1
+    # Adjacency list entries: [to, rev_idx, cap, cost]
+    adj: list[list[list[Any]]] = [[] for _ in range(total_nodes)]
+
+    def add_edge(u: int, v: int, cap: int, cost: float) -> None:
+        adj[u].append([v, len(adj[v]), cap, cost])
+        adj[v].append([u, len(adj[u]) - 1, 0, -cost])
+
+    for i in range(n_left):
+        add_edge(0, 1 + i, 1, 0.0)
+        # Allow leaving left node unmatched at zero gain
+        add_edge(1 + i, sink, 1, 0.0)
+    for j in range(n_right):
+        add_edge(1 + n_left + j, sink, 1, 0.0)
+    for weight, i, j in edges:
+        if weight > 0.0:
+            add_edge(1 + i, 1 + n_left + j, 1, -float(weight))
+
+    INF = 1e18
+    for _ in range(n_left):
+        dist = [INF] * total_nodes
+        parent_node = [-1] * total_nodes
+        parent_edge = [-1] * total_nodes
+        in_queue = [False] * total_nodes
+        dist[0] = 0.0
+        queue = [0]
+        in_queue[0] = True
+        head = 0
+        while head < len(queue):
+            u = queue[head]
+            head += 1
+            in_queue[u] = False
+            du = dist[u]
+            for e_idx, (v, _, cap, cost) in enumerate(adj[u]):
+                if cap > 0 and du + cost < dist[v] - 1e-12:
+                    dist[v] = du + cost
+                    parent_node[v] = u
+                    parent_edge[v] = e_idx
+                    if not in_queue[v]:
+                        queue.append(v)
+                        in_queue[v] = True
+        if dist[sink] >= -1e-9 or parent_node[sink] == -1:
+            break
+        cur = sink
+        while cur != 0:
+            pu = parent_node[cur]
+            pe = parent_edge[cur]
+            fwd = adj[pu][pe]
+            rev = adj[cur][fwd[1]]
+            fwd[2] -= 1
+            rev[2] += 1
+            cur = pu
+
+    matched: dict[int, int] = {}
+    for i in range(n_left):
+        u = 1 + i
+        for v, _, cap, cost in adj[u]:
+            if cap == 0 and cost < -1e-9 and (1 + n_left) <= v < sink:
+                matched[i] = v - (1 + n_left)
+                break
+    return matched
+
+
+def _check_support_chain(
+    support_pairs: Sequence[Sequence[str]],
+    subject: str,
+    targets: set[str],
+    *,
+    max_hops: int = 3,
+) -> tuple[bool, bool, list[str]]:
+    """Check 1-hop direct support and up to `max_hops` directed support chain (`child -> parent`)."""
+    adj: dict[str, set[str]] = {}
+    for pair in support_pairs:
+        if len(pair) >= 2:
+            adj.setdefault(str(pair[0]), set()).add(str(pair[1]))
+    direct = bool(adj.get(subject, set()) & targets)
+    if direct:
+        hit = sorted(adj.get(subject, set()) & targets)[0]
+        return True, True, [subject, hit]
+
+    # Shortest directed support chain up to `max_hops` (e.g. food -> napkin -> plate)
+    frontier: list[tuple[str, list[str]]] = [(subject, [subject])]
+    visited = {subject}
+    head = 0
+    while head < len(frontier):
+        cur, path = frontier[head]
+        head += 1
+        hops_used = len(path) - 1
+        if hops_used >= max_hops:
+            continue
+        for nxt in sorted(adj.get(cur, set())):
+            if nxt in targets:
+                return False, True, [*path, nxt]
+            if nxt not in visited:
+                visited.add(nxt)
+                frontier.append((nxt, [*path, nxt]))
+    return False, False, []
+
+
 def _match_objects(
     spec_objects: Sequence[Mapping[str, Any]],
     proj_boxes: Mapping[str, Mapping[str, Any]],
@@ -278,144 +417,336 @@ def _match_objects(
     *,
     aspect: float,
 ) -> tuple[dict[str, str], list[str]]:
-    """Greedy maximum-weight bipartite matching between spec roles and predicted foreground bodies."""
-    import re
-
+    """Maximum-weight bipartite matching between spec roles and predicted foreground bodies."""
     vessel_nouns = {
         "plate",
         "saucer",
         "dish",
+        "coaster",
+        "underplate",
         "bowl",
         "ramekin",
+        "casserole",
         "mug",
         "cup",
         "spoon",
+        "teaspoon",
+        "ladle",
         "knife",
         "fork",
         "tray",
         "platter",
+        "board",
         "holder",
         "stand",
         "rack",
+        "caddy",
     }
-    non_vessel_nouns = {
+    napkin_nouns = {"napkin", "serviette", "cloth", "linen", "tissue"}
+    liquid_nouns = {
+        "coffee",
+        "latte",
+        "espresso",
+        "cappuccino",
+        "americano",
+        "tea",
+        "drink",
+        "beverage",
+        "liquid",
+        "foam",
+        "crema",
+        "milk",
+        "water",
+    }
+    solid_food_nouns = {
         "scoop",
         "crumble",
+        "cobbler",
         "berry",
+        "physalis",
+        "fruit",
         "garnish",
         "sandwich",
-        "food",
-        "magazine",
-        "napkin",
-        "serviette",
-        "bacon",
-        "egg",
+        "sub",
+        "baguette",
+        "bun",
+        "bread",
+        "roll",
         "toast",
+        "sourdough",
+        "slice",
+        "food",
+        "bacon",
+        "ham",
+        "meat",
+        "pork",
+        "sausage",
+        "egg",
+        "yolk",
+        "omelet",
+        "omelette",
         "tomato",
         "hashbrown",
+        "potato",
+        "patty",
+        "fritter",
+        "rosti",
         "pastry",
+        "cake",
+        "tart",
+        "cupcake",
+        "icecream",
+        "vanilla",
+        "gelato",
+        "sauce",
+        "relish",
+        "dip",
+        "mayonnaise",
+        "mayo",
+        "aioli",
+        "butter",
+        "jam",
+        "ketchup",
+        "salsa",
+        "pesto",
+        "dressing",
+        "condiment",
+        "filling",
+        "topping",
+        "syrup",
+        "honey",
+        "cream",
     }
+    non_vessel_nouns = solid_food_nouns | liquid_nouns | napkin_nouns | {"magazine", "booklet"}
+    trailing_modifiers = {
+        "left",
+        "right",
+        "top",
+        "upper",
+        "mid",
+        "middle",
+        "bot",
+        "bottom",
+        "base",
+        "lower",
+        "cream",
+        "green",
+        "red",
+        "blue",
+        "white",
+        "black",
+        "small",
+        "big",
+        "large",
+    }
+    top_mods = {"top", "upper", "lid", "cap", "crown"}
+    bot_mods = {"bottom", "bot", "base", "lower", "under"}
+    left_mods = {"left"}
+    right_mods = {"right"}
+    food_groups: dict[str, set[str]] = {
+        "bakery": {"bread", "bun", "roll", "baguette", "toast", "sourdough", "croissant", "brioche", "sub"},
+        "meat": {"bacon", "ham", "pork", "meat", "sausage"},
+        "egg": {"egg", "yolk", "omelet", "omelette", "poached"},
+        "potato": {"hashbrown", "hash", "potato", "patty", "fritter", "rosti"},
+        "tomato": {"tomato"},
+        "icecream": {"icecream", "scoop", "vanilla", "gelato"},
+        "dessert": {"crumble", "cobbler", "tart", "cake", "pastry"},
+        "fruit": {"fruit", "berry", "physalis", "cherry", "garnish"},
+    }
+
+    def _food_group_of(tokens: set[str]) -> set[str]:
+        return {g for g, words in food_groups.items() if tokens & words}
 
     fg_bodies = [
         bname
         for bname, pinfo in proj_boxes.items()
         if not pinfo.get("is_background_support", False)
     ]
-    pairs: list[tuple[float, str, str]] = []
-    for sobj in spec_objects:
-        role_id = str(sobj["role_id"])
-        aliases = [str(a).lower() for a in sobj.get("aliases", [role_id])]
-        want_cat = str(sobj.get("category", "")).lower()
-        ref_box = sobj["bbox_norm"]
-        for bname in fg_bodies:
-            bl = bname.lower()
-            alpha_toks = [t for t in re.split(r"[^a-z]+", bl) if t]
-            head_noun = alpha_toks[-1] if alpha_toks else ""
-            # Handle trailing color/position adjectives like `sauce_cup_green` or `napkin_left`
-            if (
-                head_noun
-                in {
-                    "left",
-                    "right",
-                    "top",
-                    "mid",
-                    "bot",
-                    "bottom",
-                    "cream",
-                    "green",
-                    "red",
-                    "blue",
-                    "white",
-                    "black",
-                }
-                and len(alpha_toks) >= 2
-            ):
-                head_noun = alpha_toks[-2]
 
-            meta = body_meta.get(bname, {})
-            aid = str(meta.get("asset_id") or "").lower()
-            bcat = str(meta.get("category") or "").lower()
-            is_vessel_body = head_noun in vessel_nouns or bcat in {
+    # Pre-parse foreground body descriptors once
+    parsed_bodies: dict[str, dict[str, Any]] = {}
+    for bname in fg_bodies:
+        bl = bname.lower()
+        alpha_toks, digit_toks = _tokenize_name(bl)
+        tok_set = set(alpha_toks)
+        head_noun = alpha_toks[-1] if alpha_toks else ""
+        if head_noun in trailing_modifiers and len(alpha_toks) >= 2:
+            head_noun = alpha_toks[-2]
+        meta = body_meta.get(bname, {})
+        aid = str(meta.get("asset_id") or "").lower()
+        bcat = str(meta.get("category") or "").lower()
+        is_knife = ("knife" in tok_set) or bcat == "kitchen_knife" or ("knife" in aid)
+        is_fork = ("fork" in tok_set) and not is_knife
+        is_spoon = bool(tok_set & {"spoon", "teaspoon", "ladle"}) or bcat == "wooden_spoon" or ("spoon" in aid)
+        is_napkin = (head_noun in napkin_nouns) or bcat == "tissue"
+        is_vessel = (
+            head_noun in vessel_nouns
+            or bcat
+            in {
                 "plate",
                 "dish",
                 "bowl",
                 "mug",
                 "cup",
+                "kitchen_knife",
                 "knife",
+                "wooden_spoon",
                 "spoon",
             }
-            is_non_vessel_body = head_noun in non_vessel_nouns
+            or is_knife
+            or is_fork
+            or is_spoon
+        )
+        is_non_vessel = head_noun in non_vessel_nouns and not is_vessel
+        parsed_bodies[bname] = {
+            "bl": bl,
+            "alpha_toks": alpha_toks,
+            "digit_toks": digit_toks,
+            "tok_set": tok_set,
+            "head_noun": head_noun,
+            "aid": aid,
+            "bcat": bcat,
+            "is_knife": is_knife,
+            "is_fork": is_fork,
+            "is_spoon": is_spoon,
+            "is_napkin": is_napkin,
+            "is_vessel": is_vessel,
+            "is_non_vessel": is_non_vessel,
+            "has_top": bool(tok_set & top_mods) and not bool(tok_set & bot_mods),
+            "has_bot": bool(tok_set & bot_mods) and not bool(tok_set & top_mods),
+            "has_left": bool(tok_set & left_mods) and not bool(tok_set & right_mods),
+            "has_right": bool(tok_set & right_mods) and not bool(tok_set & left_mods),
+            "food_groups": _food_group_of(tok_set),
+        }
 
-            sem = 0.0
-            if bl == role_id.lower() or bl in aliases:
-                sem = 0.65
-            elif head_noun and head_noun in aliases:
-                sem = 0.48
-            elif any(al in bl or bl in al for al in aliases if len(al) >= 3):
-                sem = 0.40
-            elif want_cat and (want_cat == head_noun or want_cat in aid or want_cat == bcat):
-                sem = 0.34
-            elif want_cat in {"plate", "saucer"} and (
-                "plate" in aid or "dish" in bcat or head_noun in {"plate", "saucer"}
-            ):
-                sem = 0.32
-            elif want_cat == "mug" and ("mug" in aid or head_noun in {"mug", "cup"}):
-                sem = 0.32
-            elif want_cat == "bowl" and ("sauce" in bl and head_noun in {"cup", "bowl", "ramekin"}):
-                sem = 0.32
+    edges: list[tuple[float, int, int]] = []
+    for i, sobj in enumerate(spec_objects):
+        role_id = str(sobj["role_id"])
+        aliases = [str(a).lower() for a in sobj.get("aliases", [role_id])]
+        alias_parsed = [_tokenize_name(a) for a in [role_id.lower(), *aliases]]
+        alias_tok_sets = [set(a_toks) for a_toks, _ in alias_parsed if a_toks]
+        all_role_toks = set().union(*alias_tok_sets) if alias_tok_sets else set()
+        role_has_top = bool(all_role_toks & top_mods) and not bool(all_role_toks & bot_mods)
+        role_has_bot = bool(all_role_toks & bot_mods) and not bool(all_role_toks & top_mods)
+        role_has_left = bool(all_role_toks & left_mods) and not bool(all_role_toks & right_mods)
+        role_has_right = bool(all_role_toks & right_mods) and not bool(all_role_toks & left_mods)
+        role_food_groups = _food_group_of(all_role_toks)
 
-            # Prevent modifier-noun cross-stealing (e.g. `ice_cream` food stealing `ice_cream_bowl`)
-            if want_cat in {"food", "liquid"} and is_vessel_body:
-                sem -= 0.50
-            elif (
-                want_cat in {"plate", "bowl", "mug", "spoon", "knife", "fork", "tray", "holder"}
-                and is_non_vessel_body
-            ):
-                sem -= 0.50
-            elif (
+        want_cat = str(sobj.get("category", "")).lower()
+        ref_box = sobj["bbox_norm"]
+        for j, bname in enumerate(fg_bodies):
+            pb = parsed_bodies[bname]
+            bl = pb["bl"]
+            tok_set = pb["tok_set"]
+            head_noun = pb["head_noun"]
+            aid = pb["aid"]
+            bcat = pb["bcat"]
+
+            # 1. Hard category incompatibility guards
+            if want_cat == "knife" and (pb["is_fork"] or pb["is_spoon"]):
+                continue
+            if want_cat == "fork" and (pb["is_knife"] or pb["is_spoon"]):
+                continue
+            if want_cat == "spoon" and (pb["is_knife"] or pb["is_fork"]):
+                continue
+            if pb["is_napkin"] and want_cat != "napkin":
+                continue
+            if (
                 want_cat == "napkin"
-                and head_noun != "napkin"
-                and head_noun != "serviette"
-                and head_noun != "mat"
-                and head_noun != "cloth"
+                and not pb["is_napkin"]
+                and not bool(tok_set & {"napkin", "serviette", "cloth", "linen", "tissue", "mat", "wrap", "liner", "pad"})
             ):
-                sem -= 0.35
+                continue
+            if want_cat in {"food", "liquid"} and pb["is_vessel"]:
+                continue
+            if (
+                want_cat in {"plate", "saucer", "bowl", "mug", "spoon", "knife", "fork", "tray", "holder"}
+                and pb["is_non_vessel"]
+            ):
+                continue
+            if want_cat in {"plate", "saucer"} and (
+                head_noun in {"mug", "cup"} or bcat in {"mug", "cup"}
+            ) and not bool(tok_set & {"saucer", "plate", "underplate", "coaster"}):
+                continue
+            if want_cat == "mug" and (
+                head_noun in {"plate", "saucer", "coaster"} or bcat in {"plate", "dish"}
+            ):
+                continue
+            if want_cat == "liquid" and head_noun in solid_food_nouns:
+                continue
+            if want_cat == "food" and head_noun in liquid_nouns:
+                continue
 
             iou_v, cerr_v = bbox_iou_and_center_error(
                 proj_boxes[bname]["bbox_norm"], ref_box, aspect=aspect
             )
+
+            # 2. Lexical / semantic affinity (with digit-index desensitization across distant positions)
+            sem = 0.0
+            exact_str = bl == role_id.lower() or bl in aliases
+            exact_alpha_set = bool(tok_set) and any(tok_set == aset for aset in alias_tok_sets)
+            if exact_str and (not pb["digit_toks"] or cerr_v <= 0.22):
+                sem = 0.65
+            elif exact_alpha_set and (not pb["digit_toks"] or cerr_v <= 0.22):
+                sem = 0.62
+            elif head_noun and any(aset == {head_noun} for aset in alias_tok_sets):
+                sem = 0.50
+            elif any(len(aset) >= 2 and aset <= tok_set for aset in alias_tok_sets):
+                sem = 0.56
+            elif any(len(aset) == 1 and aset <= tok_set for aset in alias_tok_sets):
+                sem = 0.45
+            elif any(al in bl or bl in al for al in aliases if len(al) >= 4):
+                sem = 0.40
+            elif want_cat and (want_cat == head_noun or want_cat in aid or want_cat == bcat):
+                sem = 0.34
+            elif want_cat in {"plate", "saucer"} and (
+                "plate" in aid or "dish" in bcat or head_noun in {"plate", "saucer", "dish"}
+            ):
+                sem = 0.32
+            elif want_cat == "mug" and ("mug" in aid or head_noun in {"mug", "cup"}):
+                sem = 0.32
+            elif want_cat == "bowl" and (
+                bool(tok_set & {"sauce", "dip", "butter", "jam", "avocado", "relish"})
+                and head_noun in {"cup", "bowl", "ramekin", "dish"}
+            ):
+                sem = 0.34
+
+            # 3. Positional polarity (`top` vs `bottom/base`, `left` vs `right`) & food-group specificity
+            if (role_has_top and pb["has_bot"]) or (role_has_bot and pb["has_top"]):
+                sem -= 0.35
+            elif (role_has_top and pb["has_top"]) or (role_has_bot and pb["has_bot"]):
+                if want_cat == "food" and (pb["food_groups"] & role_food_groups):
+                    sem = max(sem, 0.56)
+                else:
+                    sem += 0.08
+
+            if (role_has_left and pb["has_right"]) or (role_has_right and pb["has_left"]):
+                sem -= 0.35
+            elif (role_has_left and pb["has_left"]) or (role_has_right and pb["has_right"]):
+                sem += 0.08
+
+            if (
+                want_cat == "food"
+                and pb["food_groups"]
+                and role_food_groups
+                and not (pb["food_groups"] & role_food_groups)
+                and sem < 0.50
+            ):
+                sem -= 0.18
+
             spatial = 0.45 * iou_v + 0.32 * max(0.0, 1.0 - cerr_v / 0.32)
             total = sem + spatial
             if total >= 0.24:
-                pairs.append((total, role_id, bname))
+                edges.append((total, i, j))
 
-    pairs.sort(key=lambda x: -x[0])
+    assignment = _max_weight_bipartite_match(len(spec_objects), len(fg_bodies), edges)
     matched_role_to_body: dict[str, str] = {}
     used_bodies: set[str] = set()
-    for _, role_id, bname in pairs:
-        if role_id not in matched_role_to_body and bname not in used_bodies:
-            matched_role_to_body[role_id] = bname
-            used_bodies.add(bname)
+    for i, j in assignment.items():
+        role_id = str(spec_objects[i]["role_id"])
+        bname = fg_bodies[j]
+        matched_role_to_body[role_id] = bname
+        used_bodies.add(bname)
     extras = sorted(b for b in fg_bodies if b not in used_bodies)
     return matched_role_to_body, extras
 
@@ -612,10 +943,9 @@ def evaluate_photo_reconstruction(
         ),
     }
 
-    # 3. Confirmed Physical Support / Containment Relations
-    support_set = set(ver.support_pairs)
+    # 3. Confirmed Physical Support / Containment Relations (direct or <=3-hop support chain)
     contact_set = {tuple(sorted(p)) for p in ver.contact_pairs}
-    bg_names = {"floor"} | {
+    bg_names = {"floor", "world"} | {
         b for b, p in proj_boxes.items() if p.get("is_background_support", False)
     }
     rel_details: list[dict[str, Any]] = []
@@ -646,7 +976,9 @@ def evaluate_photo_reconstruction(
             )
             continue
 
-        direct_sup = any((subj_body, tb) in support_set for tb in cand_targets)
+        direct_sup, transitive_sup, sup_chain = _check_support_chain(
+            ver.support_pairs, subj_body, cand_targets, max_hops=3
+        )
         in_contact = any(tuple(sorted((subj_body, tb))) in contact_set for tb in cand_targets)
         spatial_inside = False
         if rel_kind == "inside" and subj_body in sp.bodies:
@@ -664,7 +996,10 @@ def evaluate_photo_reconstruction(
                     )
                     if dxy <= tr and sb.aabb_min[2] >= tinfo.aabb_min[2] - 0.015:
                         spatial_inside = True
-        ok_rel = direct_sup or (spatial_inside and in_contact)
+        if rel_kind == "inside":
+            ok_rel = direct_sup or (spatial_inside and (in_contact or transitive_sup))
+        else:
+            ok_rel = direct_sup or transitive_sup
         if ok_rel:
             rel_passed += 1
         rel_details.append(
@@ -673,6 +1008,8 @@ def evaluate_photo_reconstruction(
                 "subject_body": subj_body,
                 "candidate_targets": sorted(cand_targets),
                 "direct_support": direct_sup,
+                "transitive_support": transitive_sup,
+                "support_chain": sup_chain,
                 "spatial_inside": spatial_inside,
                 "passed": ok_rel,
             }
@@ -853,8 +1190,14 @@ def _format_photo_report_md(summary: Mapping[str, Any]) -> str:
         notes = []
         if comp["missing_key_objects"]:
             notes.append("miss:" + ",".join(comp["missing_key_objects"][:3]))
+        elif comp["overall_recall"] < 0.90:
+            notes.append(f"vis_recall:{comp['overall_recall'] * 100:.0f}%")
         if comp["proxy_main_object_count"]:
             notes.append(f"main_proxy:{comp['proxy_main_object_count']}")
+        if framing["unexpected_clipped_bodies"]:
+            notes.append("clip:" + ",".join(framing["unexpected_clipped_bodies"][:2]))
+        if not framing["anchor_width_within_target"]:
+            notes.append(f"anchor_w:{werr_s}")
         if phys["failure_reasons"]:
             notes.append(",".join(phys["failure_reasons"][:2]))
         lines.append(

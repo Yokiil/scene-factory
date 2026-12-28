@@ -32,7 +32,7 @@ from .mjcf import (
     set_xml_camera,
 )
 from .randomizer import RandomizedVariant, randomize_xml
-from .verifier import VerificationReport, settle_xml_poses, verify_mujoco_xml
+from .verifier import VerificationReport, is_mujoco_available, settle_xml_poses, verify_mujoco_xml
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -93,9 +93,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Keywords, e.g. 'mug', 'table', '茶几 沙发'."},
-                    "category": {"type": "string", "description": "Optional exact category filter."},
-                    "detailed_only": {"type": "boolean", "description": "Only return multi-part mesh assets."},
+                    "query": {
+                        "type": "string",
+                        "description": "Keywords, e.g. 'mug', 'table', '茶几 沙发'.",
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "Optional exact category filter.",
+                    },
+                    "detailed_only": {
+                        "type": "boolean",
+                        "description": "Only return multi-part mesh assets.",
+                    },
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 12},
                 },
             },
@@ -133,8 +142,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "required": ["asset_id", "name"],
                             "properties": {
                                 "asset_id": {"type": "string"},
-                                "material_crop": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
-                                                  "description": "Small clean material swatch [left,top,right,bottom], 0..1, top-left origin. Used on GLB proxy shapes."},
+                                "material_crop": {
+                                    "type": "array",
+                                    "items": {"type": "number"},
+                                    "minItems": 4,
+                                    "maxItems": 4,
+                                    "description": "Small clean material swatch [left,top,right,bottom], 0..1, top-left origin. Used on GLB proxy shapes.",
+                                },
                                 "name": {"type": "string"},
                                 "pos": {
                                     "type": "array",
@@ -177,7 +191,12 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                                 "avoid_collisions": {"type": "boolean", "default": True},
                                 "mass_kg": {"type": "number"},
                                 "friction": {"type": "number"},
-                                "rgba": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                                "rgba": {
+                                    "type": "array",
+                                    "items": {"type": "number"},
+                                    "minItems": 4,
+                                    "maxItems": 4,
+                                },
                             },
                         },
                     },
@@ -192,7 +211,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "top-left origin. Used on GLB proxy shapes."
                         ),
                     },
-                    "name": {"type": "string", "description": "Unique MuJoCo body name in the scene."},
+                    "name": {
+                        "type": "string",
+                        "description": "Unique MuJoCo body name in the scene.",
+                    },
                     "pos": {
                         "type": "array",
                         "items": {"type": "number"},
@@ -282,8 +304,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "type": "number",
                         "description": "-90 = front (-Y looking +Y), -45 = front-right oblique, -135 = front-left.",
                     },
-                    "elevation_deg": {"type": "number", "description": "Camera elevation angle in degrees (e.g. 25..45)."},
-                    "distance_m": {"type": "number", "description": "Distance from lookat target in meters (auto-framed if omitted)."},
+                    "elevation_deg": {
+                        "type": "number",
+                        "description": "Camera elevation angle in degrees (e.g. 25..45).",
+                    },
+                    "distance_m": {
+                        "type": "number",
+                        "description": "Distance from lookat target in meters (auto-framed if omitted).",
+                    },
                     "lookat": {
                         "type": "array",
                         "items": {"type": "number"},
@@ -291,9 +319,17 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "maxItems": 3,
                     },
                     "fovy": {"type": "number"},
-                    "anchor": {"type": "string", "description": "Existing main body, ideally a round plate. Fits target and distance from bbox_norm. Use azimuth_deg for oblique views."},
-                    "bbox_norm": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
-                                  "description": "Reference anchor box [left,top,right,bottom] in 0..1. Provide elevation_deg for non-round objects."},
+                    "anchor": {
+                        "type": "string",
+                        "description": "Existing main body, ideally a round plate. Fits target and distance from bbox_norm. Use azimuth_deg for oblique views.",
+                    },
+                    "bbox_norm": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "Reference anchor box [left,top,right,bottom] in 0..1. Provide elevation_deg for non-round objects.",
+                    },
                 },
             },
         },
@@ -310,7 +346,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "type": "object",
                 "required": ["xml"],
                 "properties": {
-                    "xml": {"type": "string", "description": "Complete MuJoCo <mujoco>...</mujoco> XML."},
+                    "xml": {
+                        "type": "string",
+                        "description": "Complete MuJoCo <mujoco>...</mujoco> XML.",
+                    },
                 },
             },
         },
@@ -345,7 +384,12 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "settle_steps": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 150},
+                    "settle_steps": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1000,
+                        "default": 150,
+                    },
                     "render": {"type": "boolean", "default": True},
                 },
             },
@@ -418,7 +462,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "maxItems": 4,
                         "description": "[x_min, y_min, x_max, y_max] in normalized [0, 1] image coordinates.",
                     },
-                    "label": {"type": "string", "description": "Short label, e.g. 'plate_closeup'."},
+                    "label": {
+                        "type": "string",
+                        "description": "Short label, e.g. 'plate_closeup'.",
+                    },
                     "image_index": {"type": "integer", "minimum": 0, "default": 0},
                     "draw_uv_grid": {"type": "boolean", "default": True},
                 },
@@ -454,7 +501,9 @@ class SceneWorkspace:
         movable = self.declared_movable | set(self.required_dynamic)
         return {
             "required_dynamic": tuple(sorted(movable)),
-            "required_supports": tuple((k, v) for k, v in self.body_supports.items() if k in movable),
+            "required_supports": tuple(
+                (k, v) for k, v in self.body_supports.items() if k in movable
+            ),
             "allow_static": self.allow_static,
         }
 
@@ -508,6 +557,7 @@ def _lean_quat_wxyz(
     pre_yaw_deg: float = 0.0,
 ) -> tuple[float, float, float, float]:
     """Compute quaternion `Rz(azimuth) * Ry(-tilt) * Rz(pre_yaw)` so lower end dips inward & upper end rises outward."""
+
     def _qmul(
         a: tuple[float, float, float, float],
         b: tuple[float, float, float, float],
@@ -531,7 +581,9 @@ def _lean_quat_wxyz(
     return (q[0] / n, q[1] / n, q[2] / n, q[3] / n)
 
 
-def _camera_horizontal_axes(scene_xml: str, sp: Any) -> tuple[tuple[float, float], tuple[float, float]]:
+def _camera_horizontal_axes(
+    scene_xml: str, sp: Any
+) -> tuple[tuple[float, float], tuple[float, float]]:
     import xml.etree.ElementTree as ET
 
     try:
@@ -562,10 +614,39 @@ def _uv_to_supporter_local_xy(
     cam_f: tuple[float, float],
 ) -> tuple[float, float]:
     # Project actual camera axes into the support frame, not the nearest cardinal direction.
-    right = (ax[0]*cam_r[0]+ax[1]*cam_r[1], ay[0]*cam_r[0]+ay[1]*cam_r[1])
-    forward = (ax[0]*cam_f[0]+ax[1]*cam_f[1], ay[0]*cam_f[0]+ay[1]*cam_f[1])
-    return (hx_lim * max(-1, min(1, u*right[0]+v*forward[0])),
-            hy_lim * max(-1, min(1, u*right[1]+v*forward[1])))
+    right = (ax[0] * cam_r[0] + ax[1] * cam_r[1], ay[0] * cam_r[0] + ay[1] * cam_r[1])
+    forward = (ax[0] * cam_f[0] + ax[1] * cam_f[1], ay[0] * cam_f[0] + ay[1] * cam_f[1])
+    return (
+        hx_lim * max(-1, min(1, u * right[0] + v * forward[0])),
+        hy_lim * max(-1, min(1, u * right[1] + v * forward[1])),
+    )
+
+
+def _apply_curved_rolling_friction(body_elem: ET.Element, dynamic: bool) -> ET.Element:
+    """Add realistic torsional/rolling friction (`condim=6`) to dynamic curved geoms to damp rocking."""
+    if not dynamic:
+        return body_elem
+    from copy import deepcopy
+
+    cloned: ET.Element | None = None
+    for idx, geom in enumerate(body_elem.findall("geom")):
+        if geom.get("contype") == "0" or geom.get("conaffinity") == "0" or geom.get("group") == "1":
+            continue
+        gtype = (geom.get("type") or "").strip().lower()
+        if gtype not in {"ellipsoid", "sphere", "capsule", "cylinder"}:
+            continue
+        if cloned is None:
+            cloned = deepcopy(body_elem)
+        target_g = cloned.findall("geom")[idx]
+        if not target_g.get("condim"):
+            target_g.set("condim", "6")
+        raw_f = (target_g.get("friction") or "").split()
+        vals = [float(v) for v in raw_f] if raw_f else [0.6]
+        slide = max(0.35, vals[0])
+        torsion = max(0.012, vals[1] if len(vals) > 1 else 0.0)
+        roll = max(0.008, vals[2] if len(vals) > 2 else 0.0)
+        target_g.set("friction", f"{slide:.4g} {torsion:.4g} {roll:.4g}")
+    return cloned if cloned is not None else body_elem
 
 
 def _pack_cavity_items_2d(
@@ -573,6 +654,8 @@ def _pack_cavity_items_2d(
     anchors_uv: Sequence[tuple[float, float]],
     well_radius_m: float,
     opening_radius_m: float,
+    *,
+    shallow_plate: bool = False,
 ) -> list[tuple[float, float]]:
     """Jointly pack `M >= 2` items inside a circular/elliptical concave container inner well.
 
@@ -582,13 +665,19 @@ def _pack_cavity_items_2d(
     m = len(radii)
     if m == 0:
         return []
+    open_frac = 0.93 if shallow_plate else 0.89
     area_need = math.sqrt(sum(r * r for r in radii))
-    r_bound = max(well_radius_m, min(opening_radius_m * 0.90, 1.16 * area_need))
+    max_anc = max((math.hypot(u, v) for u, v in anchors_uv), default=0.0)
+    anc_r = well_radius_m + (opening_radius_m * open_frac - well_radius_m) * min(
+        1.0, max(0.0, (max_anc - 0.30) / 0.70)
+    )
+    r_bound = max(well_radius_m, anc_r, min(opening_radius_m * open_frac, 1.16 * area_need))
 
     pts: list[list[float]] = []
     targets: list[tuple[float, float]] = []
+    edge_pad = 0.58 if shallow_plate else 0.72
     for idx, (r_i, (u_i, v_i)) in enumerate(zip(radii, anchors_uv)):
-        lim_i = max(0.005, r_bound - r_i * 0.72)
+        lim_i = max(0.005, r_bound - r_i * edge_pad)
         if abs(u_i) < 1e-3 and abs(v_i) < 1e-3 and m > 1:
             ang = idx * (2.0 * math.pi / m)
             tx, ty = 0.45 * lim_i * math.cos(ang), 0.45 * lim_i * math.sin(ang)
@@ -600,6 +689,8 @@ def _pack_cavity_items_2d(
         pts.append([tx, ty])
         targets.append((tx, ty))
 
+    spring_k = 0.14 if shallow_plate else 0.06
+    sep_push = 0.44 if (shallow_plate and m >= 4) else 0.52
     for _ in range(90):
         # 1) Pairwise separation
         for i in range(m):
@@ -607,23 +698,23 @@ def _pack_cavity_items_2d(
                 dx = pts[j][0] - pts[i][0]
                 dy = pts[j][1] - pts[i][1]
                 d = math.hypot(dx, dy)
-                min_d = radii[i] + radii[j] + 0.0035
+                min_d = radii[i] + radii[j] + (0.002 if shallow_plate else 0.0035)
                 if d < min_d:
                     if d < 1e-6:
                         ang = (i + j + 1) * 1.1
                         ux, uy = math.cos(ang), math.sin(ang)
                     else:
                         ux, uy = dx / d, dy / d
-                    push = 0.52 * (min_d - d)
+                    push = sep_push * (min_d - d)
                     pts[i][0] -= ux * push
                     pts[i][1] -= uy * push
                     pts[j][0] += ux * push
                     pts[j][1] += uy * push
-        # 2) Weak anchor spring + circular cavity well clamping
+        # 2) Anchor spring + circular cavity well clamping
         for i in range(m):
-            pts[i][0] += 0.06 * (targets[i][0] - pts[i][0])
-            pts[i][1] += 0.06 * (targets[i][1] - pts[i][1])
-            lim_i = max(0.004, r_bound - radii[i] * 0.68)
+            pts[i][0] += spring_k * (targets[i][0] - pts[i][0])
+            pts[i][1] += spring_k * (targets[i][1] - pts[i][1])
+            lim_i = max(0.004, r_bound - radii[i] * edge_pad)
             d_c = math.hypot(pts[i][0], pts[i][1])
             if d_c > lim_i and d_c > 1e-6:
                 scale_c = lim_i / d_c
@@ -689,7 +780,11 @@ def resolve_lean_placement(
         z_rim_w = sup_body.aabb_max[2]
 
     cam_r, cam_f = _camera_horizontal_axes(scene_xml, sp)
-    if surface_uv is not None and len(surface_uv) == 2 and (abs(float(surface_uv[0])) > 1e-3 or abs(float(surface_uv[1])) > 1e-3):
+    if (
+        surface_uv is not None
+        and len(surface_uv) == 2
+        and (abs(float(surface_uv[0])) > 1e-3 or abs(float(surface_uv[1])) > 1e-3)
+    ):
         u = max(-1.0, min(1.0, float(surface_uv[0])))
         v = max(-1.0, min(1.0, float(surface_uv[1])))
         dir_wx = cam_r[0] * u + cam_f[0] * v
@@ -728,7 +823,8 @@ def resolve_lean_placement(
             if oname in {clean_bname, sup_key} or not obody.dynamic:
                 continue
             if (
-                math.hypot(obody.world_center[0] - anchor_w[0], obody.world_center[1] - anchor_w[1]) < r_open
+                math.hypot(obody.world_center[0] - anchor_w[0], obody.world_center[1] - anchor_w[1])
+                < r_open
                 and obody.aabb_min[2] < z_rim_w + 0.01
                 and obody.aabb_max[2] > z_floor_w
             ):
@@ -789,13 +885,33 @@ def resolve_lean_placement(
     best_pose: tuple[tuple[float, float, float], tuple[float, float, float, float]] | None = None
     best_score = 1e18
 
-    for az_off_deg in (0.0, 20.0, -20.0, 40.0, -40.0, 65.0, -65.0, 95.0, -95.0, 135.0, -135.0, 180.0):
+    for az_off_deg in (
+        0.0,
+        20.0,
+        -20.0,
+        40.0,
+        -40.0,
+        65.0,
+        -65.0,
+        95.0,
+        -95.0,
+        135.0,
+        -135.0,
+        180.0,
+    ):
         az = base_az + math.radians(az_off_deg)
         quat = _lean_quat_wxyz(az, eff_tilt, pre_yaw)
         a0, b0, det0, _ = fragments.get_or_build(
-            asset_id, name=clean_bname, pos=(0.0, 0.0, 0.0), quat_wxyz=quat, dynamic=dynamic, scale=scale
+            asset_id,
+            name=clean_bname,
+            pos=(0.0, 0.0, 0.0),
+            quat_wxyz=quat,
+            dynamic=dynamic,
+            scale=scale,
         )
-        cand_xml0 = merge_fragment(create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True)
+        cand_xml0 = merge_fragment(
+            create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True
+        )
         cand_b0 = analyze_xml_spatial(cand_xml0).bodies.get(clean_bname)
         if cand_b0 is None or not cand_b0.geoms:
             continue
@@ -875,7 +991,9 @@ def resolve_lean_placement(
             if score < best_score:
                 best_score = score
                 best_pose = ((cx_w, cy_w, hi + float(clearance_m)), quat)
-            if az_off_deg == 0.0 and tip_world_z <= z_floor_w + 0.35 * max(0.02, z_rim_w - z_floor_w):
+            if az_off_deg == 0.0 and tip_world_z <= z_floor_w + 0.35 * max(
+                0.02, z_rim_w - z_floor_w
+            ):
                 break
 
     if best_pose is None:
@@ -915,9 +1033,16 @@ def resolve_support_placement(
     # Pre-analyze candidate's exact collision OBBs once at origin `(0, 0, 0)` so resting-Z and
     # spiral collision checks execute in microseconds via AABB-culled OBB math without XML reparsing.
     a0, b0, det0, _ = fragments.get_or_build(
-        asset_id, name=clean_bname, pos=(0.0, 0.0, 0.0), yaw_deg=yaw_deg, dynamic=dynamic, scale=scale
+        asset_id,
+        name=clean_bname,
+        pos=(0.0, 0.0, 0.0),
+        yaw_deg=yaw_deg,
+        dynamic=dynamic,
+        scale=scale,
     )
-    cand_xml0 = merge_fragment(create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True)
+    cand_xml0 = merge_fragment(
+        create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True
+    )
     cand_body0 = analyze_xml_spatial(cand_xml0).bodies.get(clean_bname)
     if cand_body0 is not None and cand_body0.geoms:
         cand_z_min_rel = cand_body0.aabb_min[2]
@@ -927,7 +1052,10 @@ def resolve_support_placement(
     else:
         cand_z_min_rel = -0.5 * obj_sz
         cand_center_xy_rel = (0.0, 0.0)
-        cand_aabb0 = ((-0.5 * obj_sx, -0.5 * obj_sy, -0.5 * obj_sz), (0.5 * obj_sx, 0.5 * obj_sy, 0.5 * obj_sz))
+        cand_aabb0 = (
+            (-0.5 * obj_sx, -0.5 * obj_sy, -0.5 * obj_sz),
+            (0.5 * obj_sx, 0.5 * obj_sy, 0.5 * obj_sz),
+        )
         cand_geoms0 = []
 
     sup_clean = support.strip()
@@ -989,9 +1117,20 @@ def resolve_support_placement(
             surf_center = _add(sup_body.world_pos, _mat_vec(sup_body.world_rotation, cc_local))
             well_sx = float(sup_cavity["well_size_xy"][0]) * sup_scale
             well_sy = float(sup_cavity["well_size_xy"][1]) * sup_scale
-            open_d = 2.0 * float(sup_cavity["opening_radius_m"]) * sup_scale * 0.90
-            surf_sx = max(well_sx, min(open_d, max(obj_sx, obj_sy) + 0.02))
-            surf_sy = max(well_sy, min(open_d, max(obj_sx, obj_sy) + 0.02))
+            cav_depth = (
+                float(sup_cavity["rim_z"]) - float(sup_cavity["well_bottom_z"])
+            ) * sup_scale
+            open_frac = 0.93 if cav_depth < 0.028 else 0.90
+            open_d = 2.0 * float(sup_cavity["opening_radius_m"]) * sup_scale * open_frac
+            req_span = (
+                2.0 * max(abs(float(surface_xy[0])), abs(float(surface_xy[1])))
+                + max(obj_sx, obj_sy)
+                + 0.015
+                if surface_xy is not None and len(surface_xy) == 2
+                else 0.0
+            )
+            surf_sx = max(well_sx, min(open_d, max(max(obj_sx, obj_sy) + 0.02, req_span)))
+            surf_sy = max(well_sy, min(open_d, max(max(obj_sx, obj_sy) + 0.02, req_span)))
         else:
             top_z = sup_body.aabb_max[2]
             if sup_body.geoms:
@@ -1036,8 +1175,18 @@ def resolve_support_placement(
     eff_hy = 0.5 * (s_y * obj_sx + c_y * obj_sy)
 
     margin_m = 0.002 if relation.strip().lower() in {"inside", "pack_inside"} else 0.005
-    hx_lim = max(0.0, surf_sx / 2.0 - eff_hx * (0.82 if relation.strip().lower() in {"inside", "pack_inside"} else 1.0) - margin_m)
-    hy_lim = max(0.0, surf_sy / 2.0 - eff_hy * (0.82 if relation.strip().lower() in {"inside", "pack_inside"} else 1.0) - margin_m)
+    hx_lim = max(
+        0.0,
+        surf_sx / 2.0
+        - eff_hx * (0.82 if relation.strip().lower() in {"inside", "pack_inside"} else 1.0)
+        - margin_m,
+    )
+    hy_lim = max(
+        0.0,
+        surf_sy / 2.0
+        - eff_hy * (0.82 if relation.strip().lower() in {"inside", "pack_inside"} else 1.0)
+        - margin_m,
+    )
     if relation.strip().lower() == "stack_on":
         # Clamp stacked item CoM within the core 55% of the lower item's top support footprint
         hx_lim *= 0.55
@@ -1144,7 +1293,9 @@ def resolve_support_placement(
         sup_entry_val = other_geoms_map.get(sup_key)
         if matched_surf is not None:
             z_nom = surf_center[2] - cand_z_min_rel + clr
-            if sup_entry_val is None or not _collides_with_entry(sup_entry_val, cx_w, cy_w, z_nom, 0.003):
+            if sup_entry_val is None or not _collides_with_entry(
+                sup_entry_val, cx_w, cy_w, z_nom, 0.003
+            ):
                 return z_nom
             # If a custom/curved surface has local contour slightly above nominal `surf_center[2]`
             # without an obstacle above (bounded to +12cm so multi-tier shelves stay on the same tier):
@@ -1171,7 +1322,9 @@ def resolve_support_placement(
                 under_z = top_z
         z_low = (under_z if under_z is not None else sup_max[2]) - cand_z_min_rel + clr
         z_high = sup_max[2] - cand_z_min_rel + clr
-        if z_low >= z_high - 1e-4 or not _collides_with_entry(sup_entry_val, cx_w, cy_w, z_low, 0.0025):
+        if z_low >= z_high - 1e-4 or not _collides_with_entry(
+            sup_entry_val, cx_w, cy_w, z_low, 0.0025
+        ):
             return z_low
         lo, hi = z_low, z_high
         for _ in range(8):
@@ -1182,7 +1335,9 @@ def resolve_support_placement(
                 hi = mid
         return hi
 
-    def _has_collision_at(cx_w: float, cy_w: float, cz_w: float, sibling_tol: float = -0.0015) -> bool:
+    def _has_collision_at(
+        cx_w: float, cy_w: float, cz_w: float, sibling_tol: float = -0.0015
+    ) -> bool:
         for oname, oentry in other_geoms_map.items():
             tol = 0.005 if (sup_key is not None and oname == sup_key) else sibling_tol
             if _collides_with_entry(oentry, cx_w, cy_w, cz_w, tol):
@@ -1273,6 +1428,228 @@ class SceneToolbox:
             out.append(s)
         return out
 
+    def _post_settle_relax_and_reconcile(self) -> None:
+        """Relieve residual >4.2mm contact wedging at t=0 and reconcile intra-container sibling stacking."""
+        if not is_mujoco_available():
+            return
+        import importlib
+
+        mujoco = importlib.import_module("mujoco")
+        np = importlib.import_module("numpy")
+
+        def _eval_contacts(
+            xml_str: str, step_count: int = 0
+        ) -> tuple[float, set[tuple[str, str]], Any, Any]:
+            model = mujoco.MjModel.from_xml_string(xml_str)
+            data = mujoco.MjData(model)
+            mujoco.mj_forward(model, data)
+            init_pen = max(
+                (-float(c.dist) for c in data.contact if min(c.geom) >= 0),
+                default=0.0,
+            )
+            supports: set[tuple[str, str]] = set()
+            if step_count > 0:
+                from collections import Counter
+
+                sup_counts: Counter[tuple[str, str]] = Counter()
+                win = min(8, step_count)
+                force = np.zeros(6)
+                for si in range(step_count):
+                    mujoco.mj_step(model, data)
+                    if si >= step_count - win:
+                        for c_idx, c in enumerate(data.contact):
+                            if c.efc_address < 0 or min(c.geom) < 0:
+                                continue
+                            mujoco.mj_contactForce(model, data, c_idx, force)
+                            if force[0] <= 1e-7:
+                                continue
+                            a, b = (
+                                model.body(int(i)).name or f"body_{int(i)}"
+                                for i in model.geom_bodyid[c.geom]
+                            )
+                            if abs(float(c.frame[2])) > 0.15:
+                                sup_counts[(b, a) if float(c.frame[2]) > 0 else (a, b)] += 1
+                min_s = max(1, math.ceil(win / 2))
+                supports = {pair for pair, cnt in sup_counts.items() if cnt >= min_s}
+            return init_pen, supports, model, data
+
+        try:
+            cur_xml = self.workspace.xml
+            init_pen, _, model, data = _eval_contacts(cur_xml, step_count=0)
+            if init_pen > 0.0042:
+                free_names: set[str] = set()
+                for bid in range(1, int(model.nbody)):
+                    if int(model.body_jntnum[bid]) > 0:
+                        jadr = int(model.body_jntadr[bid])
+                        if int(model.jnt_type[jadr]) == int(mujoco.mjtJoint.mjJNT_FREE):
+                            bn = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, bid)
+                            if bn:
+                                free_names.add(bn)
+                for r_idx in range(3):
+                    shifts: dict[str, list[float]] = {}
+                    for c in data.contact:
+                        if min(c.geom) < 0:
+                            continue
+                        pen = -float(c.dist)
+                        if pen <= 0.0034:
+                            continue
+                        excess = pen - 0.0016
+                        b1 = model.body(int(model.geom_bodyid[int(c.geom[0])])).name or ""
+                        b2 = model.body(int(model.geom_bodyid[int(c.geom[1])])).name or ""
+                        nx, ny, nz = float(c.frame[0]), float(c.frame[1]), float(c.frame[2])
+                        if b1 in free_names and b2 in free_names and b1 != b2:
+                            s1 = shifts.setdefault(b1, [0.0, 0.0, 0.0])
+                            s2 = shifts.setdefault(b2, [0.0, 0.0, 0.0])
+                            s1[0] -= 0.55 * excess * nx
+                            s1[1] -= 0.55 * excess * ny
+                            s1[2] += max(-0.0004, -0.55 * excess * nz)
+                            s2[0] += 0.55 * excess * nx
+                            s2[1] += 0.55 * excess * ny
+                            s2[2] += max(-0.0004, 0.55 * excess * nz)
+                        elif b1 in free_names:
+                            s1 = shifts.setdefault(b1, [0.0, 0.0, 0.0])
+                            s1[0] -= 0.92 * excess * nx
+                            s1[1] -= 0.92 * excess * ny
+                            s1[2] += max(0.0, -0.92 * excess * nz)
+                        elif b2 in free_names:
+                            s2 = shifts.setdefault(b2, [0.0, 0.0, 0.0])
+                            s2[0] += 0.92 * excess * nx
+                            s2[1] += 0.92 * excess * ny
+                            s2[2] += max(0.0, 0.92 * excess * nz)
+                    if not shifts:
+                        break
+                    cand_xml = cur_xml
+                    for bname, dvec in shifts.items():
+                        mag = math.sqrt(dvec[0] ** 2 + dvec[1] ** 2 + dvec[2] ** 2)
+                        if mag > 0.015:
+                            scale_d = 0.015 / mag
+                            dvec = [v * scale_d for v in dvec]
+                        cand_xml, _ = _translate_bodies_in_xml(
+                            cand_xml, [bname], (dvec[0], dvec[1], dvec[2])
+                        )
+                    if r_idx < 2:
+                        settled_cand, srep = settle_xml_poses(cand_xml, steps=180)
+                        if srep.get("ok") and not srep.get("rolled_back_falls"):
+                            cand_xml = settled_cand
+                    new_pen, _, model, data = _eval_contacts(cand_xml, step_count=0)
+                    if new_pen < init_pen:
+                        vcheck = verify_mujoco_xml(cand_xml, settle_steps=150, render=False)
+                        if (
+                            vcheck.compiled
+                            and not vcheck.fallen_bodies
+                            and vcheck.max_displacement_m <= 0.06
+                            and max(
+                                vcheck.initial_max_penetration_m, vcheck.final_max_penetration_m
+                            )
+                            < init_pen
+                        ):
+                            cur_xml = cand_xml
+                            init_pen = max(
+                                vcheck.initial_max_penetration_m, vcheck.final_max_penetration_m
+                            )
+                            self.workspace.xml = cur_xml
+                    if init_pen <= 0.0042:
+                        break
+
+            # Undamped true-equilibrium check: if any free body still rocks >0.018 m/s at t=300 steps,
+            # run kinetic bleed + 220 pure undamped mj_steps and bake settled 6-DoF qpos into XML.
+            v_pre = verify_mujoco_xml(self.workspace.xml, settle_steps=300, render=False)
+            if v_pre.compiled and (
+                v_pre.max_linear_speed_mps > 0.018 or v_pre.max_displacement_m > 0.025
+            ):
+                root_eq = ET.fromstring(self.workspace.xml)
+                world_eq = root_eq.find("worldbody")
+                if world_eq is not None:
+                    m_eq = mujoco.MjModel.from_xml_string(self.workspace.xml)
+                    d_eq = mujoco.MjData(m_eq)
+                    mujoco.mj_forward(m_eq, d_eq)
+                    body_elems = {
+                        b.attrib["name"]: b
+                        for b in world_eq.findall("body")
+                        if b.attrib.get("name")
+                    }
+                    f_list: list[tuple[int, str, int, int]] = []
+                    for bid in range(1, int(m_eq.nbody)):
+                        if int(m_eq.body_jntnum[bid]) > 0:
+                            jadr = int(m_eq.body_jntadr[bid])
+                            if int(m_eq.jnt_type[jadr]) == int(mujoco.mjtJoint.mjJNT_FREE):
+                                bn = mujoco.mj_id2name(m_eq, mujoco.mjtObj.mjOBJ_BODY, bid) or ""
+                                if bn in body_elems:
+                                    f_list.append(
+                                        (
+                                            bid,
+                                            bn,
+                                            int(m_eq.jnt_qposadr[jadr]),
+                                            int(m_eq.jnt_dofadr[jadr]),
+                                        )
+                                    )
+                    q_start = {bn: d_eq.qpos[qa : qa + 7].copy() for _, bn, qa, _ in f_list}
+                    for si in range(420):
+                        mujoco.mj_step(m_eq, d_eq)
+                        if si < 180:
+                            for _, _, _, da in f_list:
+                                d_eq.qvel[da : da + 6] *= 0.94
+                    mujoco.mj_forward(m_eq, d_eq)
+                    if bool(np.isfinite(d_eq.qpos).all()):
+                        for _, bn, qa, _ in f_list:
+                            q_now = d_eq.qpos[qa : qa + 7]
+                            q0 = q_start[bn]
+                            disp_b = float(math.dist(q0[:3].tolist(), q_now[:3].tolist()))
+                            if float(q_now[2]) < -0.04 or disp_b > 0.25:
+                                q_now = q0
+                            bel = body_elems[bn]
+                            bel.set(
+                                "pos",
+                                f"{float(q_now[0]):.6g} {float(q_now[1]):.6g} {float(q_now[2]):.6g}",
+                            )
+                            bel.set(
+                                "quat",
+                                f"{float(q_now[3]):.6g} {float(q_now[4]):.6g} {float(q_now[5]):.6g} {float(q_now[6]):.6g}",
+                            )
+                            for att in ("euler", "axisangle", "xyaxes", "zaxis"):
+                                bel.attrib.pop(att, None)
+                        eq_xml = format_xml(root_eq)
+                        v_post = verify_mujoco_xml(eq_xml, settle_steps=300, render=False)
+                        if (
+                            v_post.compiled
+                            and not v_post.fallen_bodies
+                            and max(
+                                v_post.initial_max_penetration_m, v_post.final_max_penetration_m
+                            )
+                            <= 0.0048
+                            and v_post.max_linear_speed_mps < v_pre.max_linear_speed_mps
+                        ):
+                            self.workspace.xml = eq_xml
+
+            if self.workspace.body_supports:
+                _, supports, _, _ = _eval_contacts(self.workspace.xml, step_count=16)
+                orig_supports = dict(self.workspace.body_supports)
+                for child, declared_sup in list(orig_supports.items()):
+                    if (child, declared_sup) in supports:
+                        continue
+                    for c_load, mid_sup in sorted(supports):
+                        if c_load != child or mid_sup == child:
+                            continue
+                        cur = mid_sup
+                        hops = 0
+                        ok_chain = False
+                        seen_chain = {child, mid_sup}
+                        while cur in orig_supports and hops < 3:
+                            nxt = orig_supports[cur]
+                            hops += 1
+                            if nxt == declared_sup:
+                                ok_chain = True
+                                break
+                            if nxt in seen_chain:
+                                break
+                            seen_chain.add(nxt)
+                            cur = nxt
+                        if ok_chain:
+                            self.workspace.body_supports[child] = mid_sup
+                            break
+        except Exception:
+            return
+
     def _pack_batch_group_if_cavity(
         self,
         items_copy: list[dict[str, Any]],
@@ -1293,17 +1670,23 @@ class SceneToolbox:
         ax, ay, _ = _mat_cols(sup_body.world_rotation)
         cam_r, cam_f = _camera_horizontal_axes(self.workspace.xml, sp)
 
+        cav_depth = (float(cav["rim_z"]) - float(cav["well_bottom_z"])) * sup_scale
+        shallow_plate = cav_depth < 0.028
+        rad_factor = 0.38 if (shallow_plate and len(group_indices) >= 4) else 0.46
+
         radii: list[float] = []
         anchors: list[tuple[float, float]] = []
         for gi in group_indices:
             it = items_copy[gi]
             e_i = self.catalog.get(str(it["asset_id"]))
             sc_i = float(it.get("scale", 1.0))
-            r_i = 0.46 * max(e_i.bbox_m[0], e_i.bbox_m[1]) * sc_i
+            r_i = rad_factor * max(e_i.bbox_m[0], e_i.bbox_m[1]) * sc_i
             radii.append(r_i)
             uv_raw = it.get("surface_uv")
             if isinstance(uv_raw, (list, tuple)) and len(uv_raw) == 2:
-                anchors.append((max(-1.0, min(1.0, float(uv_raw[0]))), max(-1.0, min(1.0, float(uv_raw[1])))))
+                anchors.append(
+                    (max(-1.0, min(1.0, float(uv_raw[0]))), max(-1.0, min(1.0, float(uv_raw[1]))))
+                )
             else:
                 anchors.append((0.0, 0.0))
 
@@ -1312,6 +1695,7 @@ class SceneToolbox:
             anchors,
             well_radius_m=float(cav["well_radius_m"]) * sup_scale,
             opening_radius_m=float(cav["opening_radius_m"]) * sup_scale,
+            shallow_plate=shallow_plate,
         )
         for gi, (um, vm) in zip(group_indices, packed_cam_xy):
             it = dict(items_copy[gi])
@@ -1368,9 +1752,15 @@ class SceneToolbox:
                 raise ValueError("Move or remove supported children first")
             assert world is not None
             world.remove(body)
-            if any(target == e.get(k) for e in root.iter() for k in ("target", "body", "body1", "body2")):
+            if any(
+                target == e.get(k)
+                for e in root.iter()
+                for k in ("target", "body", "body1", "body2")
+            ):
                 raise ValueError("Body still referenced by camera or constraint")
-            unused = {g.get("mesh") for g in body.iter("geom")} - {g.get("mesh") for g in world.iter("geom")}
+            unused = {g.get("mesh") for g in body.iter("geom")} - {
+                g.get("mesh") for g in world.iter("geom")
+            }
             asset_el = root.find("asset")
             if asset_el is not None:
                 for mesh in list(asset_el.findall("mesh")):
@@ -1406,7 +1796,9 @@ class SceneToolbox:
         new_entry = self.catalog.get(new_asset_id)
 
         crop = tuple(map(float, args.get("material_crop", [])))
-        if crop and (len(crop) != 4 or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)):
+        if crop and (
+            len(crop) != 4 or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)
+        ):
             raise ValueError("Expected material_crop=[left,top,right,bottom] in 0..1")
         rgba_raw = args.get("rgba")
         rgba = tuple(float(v) for v in rgba_raw) if rgba_raw is not None else None
@@ -1430,7 +1822,11 @@ class SceneToolbox:
         for s_item in prev_sp.supported_bodies:
             bname = str(s_item["body"])
             sup_name = str(s_item["supporter"])
-            if bname not in eff_supports and sup_name in prev_sp.bodies and sup_name != "_world_static":
+            if (
+                bname not in eff_supports
+                and sup_name in prev_sp.bodies
+                and sup_name != "_world_static"
+            ):
                 eff_supports[bname] = sup_name
         # Also detect items resting inside `target`'s spatial footprint/cavity
         for bname, bgeom in prev_sp.bodies.items():
@@ -1466,9 +1862,15 @@ class SceneToolbox:
             dynamic=eff_dynamic,
             scale=scale,
         )
-        cand_xml0 = merge_fragment(create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True)
+        cand_xml0 = merge_fragment(
+            create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True
+        )
         cand_b0 = analyze_xml_spatial(cand_xml0).bodies.get(target)
-        new_z_min_rel = cand_b0.aabb_min[2] if (cand_b0 is not None and cand_b0.geoms) else -0.5 * new_entry.bbox_m[2] * scale
+        new_z_min_rel = (
+            cand_b0.aabb_min[2]
+            if (cand_b0 is not None and cand_b0.geoms)
+            else -0.5 * new_entry.bbox_m[2] * scale
+        )
 
         old_wx, old_wy = old_b.world_pos[0], old_b.world_pos[1]
         old_bottom_z = old_b.aabb_min[2]
@@ -1486,6 +1888,7 @@ class SceneToolbox:
             friction=args.get("friction"),
             rgba=rgba,
         )
+        new_body = _apply_curved_rolling_friction(new_body, eff_dynamic)
         merged_xml = merge_fragment(
             ws.xml,
             assets,
@@ -1581,13 +1984,14 @@ class SceneToolbox:
 
         settle_rep: dict[str, Any] | None = None
         if bool(args.get("settle", True)):
-            settle_targets = ([target, *descendants] if eff_dynamic else list(descendants))
+            settle_targets = [target, *descendants] if eff_dynamic else list(descendants)
             if settle_targets:
                 settled_xml, settle_rep = settle_xml_poses(
                     ws.xml, steps=300, target_bodies=settle_targets
                 )
                 if settle_rep.get("ok"):
                     ws.xml = settled_xml
+                    self._post_settle_relax_and_reconcile()
 
         summary = inspect_xml_summary(ws.xml)
         payload: dict[str, Any] = {
@@ -1605,7 +2009,9 @@ class SceneToolbox:
             payload["settle_report"] = settle_rep
         return payload
 
-    def execute(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def execute(
+        self, name: str, arguments: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         ws = self.workspace
         is_transactional = name == "insert_asset" or (
             name == "edit_object" and arguments.get("action") == "replace"
@@ -1622,9 +2028,8 @@ class SceneToolbox:
         )
         result, images = self._execute(name, arguments)
         settle_rep = result.get("settle_report", {})
-        settle_failed = (
-            not settle_rep.get("ok", True)
-            and not (name == "edit_object" and settle_rep.get("skipped"))
+        settle_failed = not settle_rep.get("ok", True) and not (
+            name == "edit_object" and settle_rep.get("skipped")
         )
         if not result.get("ok") or settle_failed or settle_rep.get("rolled_back_falls"):
             (
@@ -1646,7 +2051,9 @@ class SceneToolbox:
             result.pop("completed", None)
         return result, images
 
-    def _execute(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def _execute(
+        self, name: str, arguments: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Run one tool call. Returns `(json_result, rendered_images_for_vlm)`."""
         if name not in self._allowed:
             return {"ok": False, "error": f"tool {name!r} is not enabled in current mode"}, []
@@ -1676,7 +2083,11 @@ class SceneToolbox:
                     for idx, it in enumerate(items_work):
                         sup_s = str(it.get("support") or "").strip()
                         rel_s = str(it.get("relation") or "on").strip().lower()
-                        if sup_s and sup_s.lower() != "floor" and rel_s in {"on", "inside", "pack_inside"}:
+                        if (
+                            sup_s
+                            and sup_s.lower() != "floor"
+                            and rel_s in {"on", "inside", "pack_inside"}
+                        ):
                             groups_by_sup.setdefault(sanitize_mjcf_name(sup_s), []).append(idx)
                     packed_sups: set[str] = set()
 
@@ -1716,6 +2127,7 @@ class SceneToolbox:
                         settled_xml, settle_info = settle_xml_poses(self.workspace.xml)
                         if settle_info.get("ok"):
                             self.workspace.xml = settled_xml
+                            self._post_settle_relax_and_reconcile()
                     summary = inspect_xml_summary(self.workspace.xml)
                     payload_batch: dict[str, Any] = {
                         "ok": True,
@@ -1729,7 +2141,9 @@ class SceneToolbox:
                     return payload_batch, []
 
                 if "asset_id" not in arguments or "name" not in arguments:
-                    raise ValueError("provide either `asset_id` + `name` or non-empty `items: [...]`")
+                    raise ValueError(
+                        "provide either `asset_id` + `name` or non-empty `items: [...]`"
+                    )
                 asset_id = str(arguments["asset_id"])
                 bname = str(arguments["name"])
                 yaw_deg = float(arguments.get("yaw_deg", 0.0))
@@ -1780,8 +2194,61 @@ class SceneToolbox:
                         )
                 else:
                     if not isinstance(pos_raw, (list, tuple)) or len(pos_raw) != 3:
-                        raise ValueError("provide either `pos: [x, y, z]` or `support` (e.g. 'floor' or supporter body name)")
-                    pos = (float(pos_raw[0]), float(pos_raw[1]), float(pos_raw[2]))
+                        raise ValueError(
+                            "provide either `pos: [x, y, z]` or `support` (e.g. 'floor' or supporter body name)"
+                        )
+                    px, py, pz = float(pos_raw[0]), float(pos_raw[1]), float(pos_raw[2])
+                    a0, b0, det0, _ = self.fragments.get_or_build(
+                        asset_id,
+                        name=bname,
+                        pos=(0.0, 0.0, 0.0),
+                        yaw_deg=yaw_deg,
+                        dynamic=dynamic,
+                        scale=scale,
+                    )
+                    cand_xml0 = merge_fragment(
+                        create_base_xml(), a0, b0, enable_multiccd=det0, replace_existing=True
+                    )
+                    cand_b0 = analyze_xml_spatial(cand_xml0).bodies.get(sanitize_mjcf_name(bname))
+                    if cand_b0 is not None and cand_b0.geoms:
+                        z_min_rel = cand_b0.aabb_min[2]
+                    else:
+                        z_min_rel = -0.5 * self.catalog.get(asset_id).bbox_m[2] * scale
+                    min_pz = -z_min_rel + (0.002 if dynamic else 0.0)
+                    if pz < min_pz:
+                        pz = min_pz
+                    if not dynamic and cand_b0 is not None and cand_b0.geoms:
+                        cur_sp_st = analyze_xml_spatial(self.workspace.xml)
+                        cmin0, cmax0 = cand_b0.aabb_min, cand_b0.aabb_max
+                        for ob_name, ob in cur_sp_st.bodies.items():
+                            if (
+                                ob_name in {"_world_static", sanitize_mjcf_name(bname)}
+                                or ob.dynamic
+                            ):
+                                continue
+                            if (
+                                cmax0[0] + px > ob.aabb_min[0] + 0.002
+                                and ob.aabb_max[0] > cmin0[0] + px + 0.002
+                                and cmax0[1] + py > ob.aabb_min[1] + 0.002
+                                and ob.aabb_max[1] > cmin0[1] + py + 0.002
+                                and cmax0[2] + pz > ob.aabb_min[2] + 0.002
+                                and ob.aabb_max[2] > cmin0[2] + pz + 0.002
+                            ):
+                                dx_s = px - ob.world_center[0]
+                                dy_s = py - ob.world_center[1]
+                                if abs(dx_s) < 1e-4 and abs(dy_s) < 1e-4:
+                                    dx_s, dy_s = 0.0, 1.0
+                                req_x = (
+                                    ob.aabb_half_extents[0] + 0.5 * (cmax0[0] - cmin0[0]) + 0.015
+                                )
+                                req_y = (
+                                    ob.aabb_half_extents[1] + 0.5 * (cmax0[1] - cmin0[1]) + 0.015
+                                )
+                                if req_x - abs(dx_s) <= req_y - abs(dy_s):
+                                    px = ob.world_center[0] + math.copysign(req_x, dx_s)
+                                else:
+                                    py = ob.world_center[1] + math.copysign(req_y, dy_s)
+                    pos = (px, py, pz)
 
                 clean_target = sanitize_mjcf_name(bname)
                 old_target_pos: tuple[float, float, float] | None = None
@@ -1793,7 +2260,10 @@ class SceneToolbox:
                     old_target_pos = None
 
                 crop = tuple(map(float, arguments.get("material_crop", [])))
-                if crop and (len(crop) != 4 or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)):
+                if crop and (
+                    len(crop) != 4
+                    or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)
+                ):
                     raise ValueError("Expected material_crop=[left,top,right,bottom] in 0..1")
                 rgba_raw = arguments.get("rgba")
                 rgba = tuple(float(v) for v in rgba_raw) if rgba_raw is not None else None
@@ -1809,6 +2279,7 @@ class SceneToolbox:
                     friction=arguments.get("friction"),
                     rgba=rgba,
                 )
+                body = _apply_curved_rolling_friction(body, dynamic)
                 inserted_name = str(body.attrib.get("name") or clean_target)
                 self.workspace.xml = merge_fragment(
                     self.workspace.xml,
@@ -1833,7 +2304,9 @@ class SceneToolbox:
                     self.workspace.body_supports.pop(inserted_name, None)
 
                 moved_children: list[str] = []
-                if old_target_pos is not None and bool(arguments.get("move_supported_children", True)):
+                if old_target_pos is not None and bool(
+                    arguments.get("move_supported_children", True)
+                ):
                     descendants: list[str] = []
                     frontier = [inserted_name]
                     seen_desc = {inserted_name}
@@ -1860,6 +2333,7 @@ class SceneToolbox:
                     settled_xml, settle_single = settle_xml_poses(self.workspace.xml)
                     if settle_single.get("ok"):
                         self.workspace.xml = settled_xml
+                        self._post_settle_relax_and_reconcile()
                 summary = inspect_xml_summary(self.workspace.xml)
                 out_payload: dict[str, Any] = {
                     "ok": True,
@@ -1884,7 +2358,11 @@ class SceneToolbox:
 
             if name == "configure_camera":
                 if "anchor" in arguments:
-                    arguments = fit_camera(self.workspace.xml, arguments, reference_size(self.workspace.reference_images))
+                    arguments = fit_camera(
+                        self.workspace.xml,
+                        arguments,
+                        reference_size(self.workspace.reference_images),
+                    )
                 updated_xml, cam_info = set_xml_camera(
                     self.workspace.xml,
                     name=str(arguments.get("name", "cam_overview")),
@@ -1922,7 +2400,9 @@ class SceneToolbox:
                 ws.modified = True
                 ws.body_assets = {k: v for k, v in ws.body_assets.items() if k in names}
                 ws.material_crops = {k: v for k, v in ws.material_crops.items() if k in names}
-                ws.body_supports = {k: v for k, v in ws.body_supports.items() if k in names and v in names}
+                ws.body_supports = {
+                    k: v for k, v in ws.body_supports.items() if k in names and v in names
+                }
                 return {"ok": True, "summary": summary}, []
 
             if name == "verify_xml":
@@ -1994,6 +2474,7 @@ class SceneToolbox:
                 )
                 if rep.get("ok"):
                     self.workspace.xml = settled_xml
+                    self._post_settle_relax_and_reconcile()
                     self.workspace.modified = True
                 return rep, []
 
@@ -2006,7 +2487,9 @@ class SceneToolbox:
                         f"image_index {img_idx} out of range (0..{len(self.workspace.reference_images) - 1})"
                     )
                 bbox_norm = arguments["bbox_norm"]
-                label = sanitize_mjcf_name(str(arguments.get("label") or f"crop_{self.workspace.crop_count + 1:02d}"))
+                label = sanitize_mjcf_name(
+                    str(arguments.get("label") or f"crop_{self.workspace.crop_count + 1:02d}")
+                )
                 crop_info = crop_and_annotate_image(
                     self.workspace.reference_images[img_idx],
                     bbox_norm,

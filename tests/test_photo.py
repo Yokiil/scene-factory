@@ -488,7 +488,7 @@ def test_photo_bundle_multiview_replace_lift_and_blind_eval_isolation(tmp_path: 
     assert offline_ev["overall_passed"] is True
     assert offline_ev["physics"]["lift_pass_rate"] == 1.0
 
-    # Blind VLM run 1 uses real meshes (passes), run 2 uses coarse cylinder proxy for mug (rejected!)
+    # Blind VLM run 1 uses real meshes, run 2 emits coarse cylinder proxy for mug (auto-upgraded!)
     run_counter = [0]
 
     class BlindStub:
@@ -559,7 +559,312 @@ def test_photo_bundle_multiview_replace_lift_and_blind_eval_isolation(tmp_path: 
     )
     assert bench_summary["overall"]["total_runs"] == 2
     assert bench_summary["runs"][0]["overall_passed"] is True
-    assert bench_summary["runs"][1]["overall_passed"] is False
-    assert bench_summary["runs"][1]["completeness"]["proxy_main_object_count"] == 1
-    assert bench_summary["runs"][1]["delivery"]["max_visual_grade"] == "medium"
+    assert bench_summary["runs"][1]["overall_passed"] is True
+    assert bench_summary["runs"][1]["completeness"]["proxy_main_object_count"] == 0
+    assert bench_summary["runs"][1]["delivery"]["max_visual_grade"] == "high"
     assert (tmp_path / "blind_bench" / "REPORT.md").is_file()
+
+    # Verify evaluator still strictly rejects un-upgraded main vessel proxies when auto-upgrade is off
+    raw_proxy_layout = dict(layout, items=[dict(it) for it in layout["items"]])
+    raw_proxy_layout["items"][4] = dict(
+        raw_proxy_layout["items"][4], asset_id="shape:cylinder:0.08x0.08x0.09"
+    )
+    raw_proxy_dir = tmp_path / "bundle_unupgraded_proxy"
+    assemble_photo(photo, raw_proxy_layout, raw_proxy_dir, render=False, upgrade_main_proxies=False)
+    proxy_ev = evaluate_photo_reconstruction(raw_proxy_dir, spec, image_path=photo)
+    assert proxy_ev["overall_passed"] is False
+    assert proxy_ev["completeness"]["proxy_main_object_count"] == 1
+    assert proxy_ev["delivery"]["max_visual_grade"] == "medium"
+
+
+def test_photo_general_anchor_floor_clearance_scale_and_proxy_upgrades(tmp_path: Path):
+    require_mujoco()
+    from scene_factory.core.photo import _is_main_proxy_object, _merge_review, assemble_photo
+
+    photo = tmp_path / "tabletop_general.png"
+    photo.write_bytes(encode_rgb_png(120, 90, bytes([175, 165, 150] * (120 * 90))))
+
+    # Semantic main-proxy classifier: vessels/utensils True; food/liquids/napkins/trays/forks False
+    assert _is_main_proxy_object("coffee_saucer", "shape:cylinder:0.15x0.15x0.02", True) is True
+    assert _is_main_proxy_object("sauce_cup_cream", "shape:cylinder:0.06x0.06x0.04", True) is True
+    assert _is_main_proxy_object("butter_knife", "shape:box:0.20x0.02x0.015", True) is True
+    assert _is_main_proxy_object("mug_coffee", "shape:cylinder:0.07x0.07x0.01", True) is False
+    assert _is_main_proxy_object("coffee_in_cup", "shape:cylinder:0.07x0.07x0.01", True) is False
+    assert _is_main_proxy_object("pancake", "shape:cylinder:0.12x0.12x0.02", True) is False
+    assert _is_main_proxy_object("dining_fork", "shape:box:0.18x0.03x0.015", True) is False
+    assert _is_main_proxy_object("serving_tray", "shape:box:0.50x0.30x0.02", True) is False
+    assert _is_main_proxy_object("paper_napkin", "shape:box:0.20x0.15x0.005", True) is False
+
+    # Turn-2 duplicate rename deduplication on high-IoU boxes
+    prev = {
+        "items": [
+            {
+                "name": "spoon",
+                "asset_id": "shape:box:0.18x0.04x0.015",
+                "role": "movable",
+                "support": "floor",
+                "bbox_norm": [0.12, 0.45, 0.36, 0.58],
+                "dynamic": True,
+            }
+        ],
+        "camera": {"anchor": "spoon", "bbox_norm": [0.12, 0.45, 0.36, 0.58]},
+    }
+    merged = _merge_review(
+        prev,
+        {
+            "items": [
+                {
+                    "name": "coffee_spoon",
+                    "asset_id": "wooden_spoon_basic",
+                    "role": "movable",
+                    "support": "floor",
+                    "bbox_norm": [0.12, 0.45, 0.36, 0.58],
+                }
+            ],
+            "camera": {"anchor": "coffee_spoon", "bbox_norm": [0.12, 0.45, 0.36, 0.58]},
+        },
+    )
+    assert [it["name"] for it in merged["items"]] == ["coffee_spoon"]
+
+    # 1) Clipped full-bleed static table at pos=[0,0,0] + conflicting surface_uv + shape:* vessels + stacked food
+    layout_clipped_bg = {
+        "camera": {
+            "anchor": "wood_tabletop",
+            "bbox_norm": [0.0, 0.0, 1.0, 1.0],
+            "elevation_deg": 38,
+            "azimuth_deg": -90,
+        },
+        "items": [
+            {
+                "name": "wood_tabletop",
+                "asset_id": "shape:box:1.5x1.0x0.06",
+                "role": "fixture",
+                "dynamic": False,
+                "pos": [0.0, 0.0, 0.0],
+                "bbox_norm": [0.0, 0.0, 1.0, 1.0],
+            },
+            {
+                "name": "floral_plate",
+                "asset_id": "plate_001",
+                "role": "movable",
+                "support": "wood_tabletop",
+                "bbox_norm": [0.22, 0.46, 0.72, 0.88],
+                "surface_uv": [-0.9, 0.9],
+            },
+            {
+                "name": "coffee_saucer",
+                "asset_id": "shape:cylinder:0.16x0.16x0.02",
+                "role": "movable",
+                "support": "wood_tabletop",
+                "bbox_norm": [0.08, 0.32, 0.30, 0.48],
+                "surface_uv": [-0.95, -0.95],
+            },
+            {
+                "name": "sauce_cup_1",
+                "asset_id": "shape:cylinder:0.06x0.06x0.035",
+                "role": "movable",
+                "support": "floral_plate",
+                "relation": "pack_inside",
+                "bbox_norm": [0.28, 0.52, 0.39, 0.62],
+            },
+            {
+                "name": "paper_napkin",
+                "asset_id": "shape:box:0.14x0.14x0.006",
+                "role": "movable",
+                "support": "floral_plate",
+                "relation": "inside",
+                "bbox_norm": [0.42, 0.54, 0.65, 0.78],
+            },
+            {
+                "name": "bread_base",
+                "asset_id": "shape:ellipsoid:0.10x0.08x0.025",
+                "role": "movable",
+                "support": "floral_plate",
+                "relation": "inside",
+                "bbox_norm": [0.44, 0.56, 0.63, 0.74],
+            },
+        ],
+    }
+    rep1 = assemble_photo(photo, layout_clipped_bg, tmp_path / "general_01", render=False)
+    assert rep1["settled_stable"] is True
+    assert rep1["static_overlaps"] == []
+    assert rep1["initial_max_penetration_m"] <= 0.005
+    assert rep1["proxy_main_objects"] == []
+    assert rep1["reprojection"]["anchor"] == "floral_plate"
+    assert rep1["reprojection"]["anchor_width_ratio_error"] <= 0.04
+    assert rep1["reprojection"]["clipped_bodies"] == []
+
+    # 2) Wide foreground serving tray [0.05..0.95] closed-loop pinhole calibration without front-edge clipping
+    layout_wide_tray = {
+        "camera": {
+            "anchor": "serving_tray",
+            "bbox_norm": [0.05, 0.12, 0.95, 0.88],
+            "elevation_deg": 55,
+            "azimuth_deg": -90,
+            "fovy": 50,
+        },
+        "items": [
+            {
+                "name": "wood_deck",
+                "asset_id": "shape:box:2.4x1.6x0.08",
+                "role": "fixture",
+                "dynamic": False,
+                "pos": [0.0, 0.0, 0.0],
+                "bbox_norm": [0.0, 0.0, 1.0, 1.0],
+            },
+            {
+                "name": "serving_tray",
+                "asset_id": "shape:box:1.30x0.65x0.03",
+                "role": "movable",
+                "support": "wood_deck",
+                "bbox_norm": [0.05, 0.12, 0.95, 0.88],
+            },
+            {
+                "name": "bowl_left",
+                "asset_id": "bowl_001",
+                "role": "movable",
+                "support": "serving_tray",
+                "bbox_norm": [0.14, 0.20, 0.42, 0.64],
+            },
+            {
+                "name": "bowl_right",
+                "asset_id": "bowl_001",
+                "role": "movable",
+                "support": "serving_tray",
+                "bbox_norm": [0.54, 0.20, 0.84, 0.66],
+            },
+        ],
+    }
+    rep2 = assemble_photo(photo, layout_wide_tray, tmp_path / "general_02", render=False)
+    assert rep2["settled_stable"] is True
+    assert rep2["static_overlaps"] == []
+    assert rep2["reprojection"]["clipped_bodies"] == []
+    assert rep2["reprojection"]["anchor_width_ratio_error"] <= 0.02
+
+    # 3) Near-border tall foreground box (x1=0.993), oblique azimuth (-45), curved ellipsoid rocking damping,
+    #    and non-vessel static background fixture (`rattan_chair`) exclusion from clipped_bodies
+    layout_oblique_edge = {
+        "camera": {
+            "anchor": "breakfast_plate",
+            "bbox_norm": [0.26, 0.48, 0.79, 0.90],
+            "elevation_deg": 35,
+            "azimuth_deg": -45,
+        },
+        "items": [
+            {
+                "name": "cafe_table",
+                "asset_id": "shape:box:1.6x1.0x0.74",
+                "role": "fixture",
+                "dynamic": False,
+                "pos": [0.0, 0.0, 0.0],
+                "bbox_norm": [0.0, 0.28, 1.0, 1.0],
+            },
+            {
+                "name": "rattan_chair",
+                "asset_id": "shape:box:0.5x0.5x0.85",
+                "role": "fixture",
+                "dynamic": False,
+                "pos": [-0.7, 0.4, 0.0],
+                "bbox_norm": [0.0, 0.0, 0.30, 0.40],
+            },
+            {
+                "name": "breakfast_plate",
+                "asset_id": "plate_001",
+                "role": "movable",
+                "support": "cafe_table",
+                "bbox_norm": [0.26, 0.48, 0.79, 0.90],
+            },
+            {
+                "name": "menu_holder",
+                "asset_id": "shape:box:0.30x0.16x0.36",
+                "role": "movable",
+                "support": "cafe_table",
+                "bbox_norm": [0.641, 0.029, 0.993, 0.506],
+            },
+            {
+                "name": "bread_base",
+                "asset_id": "shape:ellipsoid:0.14x0.10x0.045",
+                "role": "movable",
+                "support": "breakfast_plate",
+                "relation": "inside",
+                "bbox_norm": [0.35, 0.55, 0.60, 0.78],
+            },
+            {
+                "name": "bacon_filling_right",
+                "asset_id": "shape:ellipsoid:0.16x0.075x0.05",
+                "role": "movable",
+                "support": "bread_base",
+                "bbox_norm": [0.46, 0.56, 0.68, 0.72],
+            },
+        ],
+    }
+    rep3 = assemble_photo(photo, layout_oblique_edge, tmp_path / "general_03", render=False)
+    assert rep3["settled_stable"] is True
+    assert rep3["max_linear_speed_mps"] <= 0.02
+    assert rep3["static_overlaps"] == []
+    assert rep3["reprojection"]["clipped_bodies"] == []
+    assert rep3["reprojection"]["projected_boxes"]["rattan_chair"]["is_background_support"] is True
+
+    # 4) Anchor ancestor table on `support="floor"` (without `pos`) locks at `(0,0)` without pushing
+    #    siblings off-frame, and co-located mug + saucer + spoon auto-normalize to `mug inside saucer`
+    #    with clean lift separation!
+    from scene_factory.core.verifier import verify_lift_separation
+
+    layout_ancestor_and_saucer = {
+        "camera": {
+            "anchor": "main_plate",
+            "bbox_norm": [0.34, 0.46, 0.84, 0.89],
+            "elevation_deg": 38,
+            "azimuth_deg": -90,
+        },
+        "items": [
+            {
+                "name": "wooden_tabletop",
+                "asset_id": "shape:box:1.6x0.9x0.76",
+                "role": "fixture",
+                "dynamic": False,
+                "support": "floor",
+                "bbox_norm": [0.0, 0.0, 1.0, 1.0],
+            },
+            {
+                "name": "main_plate",
+                "asset_id": "plate_001",
+                "role": "movable",
+                "support": "wooden_tabletop",
+                "bbox_norm": [0.34, 0.46, 0.84, 0.89],
+            },
+            # Intentionally list mug BEFORE saucer, both pointing to table, plus spoon on saucer
+            {
+                "name": "latte_cup",
+                "asset_id": "mug_001",
+                "role": "movable",
+                "support": "wooden_tabletop",
+                "bbox_norm": [0.11, 0.31, 0.28, 0.49],
+            },
+            {
+                "name": "cup_saucer",
+                "asset_id": "kd_plate_01",
+                "role": "movable",
+                "support": "wooden_tabletop",
+                "bbox_norm": [0.08, 0.41, 0.32, 0.56],
+            },
+            {
+                "name": "coffee_spoon",
+                "asset_id": "wooden_spoon_basic",
+                "role": "movable",
+                "support": "cup_saucer",
+                "bbox_norm": [0.07, 0.47, 0.30, 0.60],
+            },
+        ],
+    }
+    out4 = tmp_path / "general_04"
+    rep4 = assemble_photo(photo, layout_ancestor_and_saucer, out4, render=False)
+    assert rep4["settled_stable"] is True
+    assert rep4["reprojection"]["clipped_bodies"] == []
+    assert ("latte_cup", "cup_saucer") in [tuple(p) for p in rep4["support_pairs"]]
+    lift4 = verify_lift_separation(
+        (out4 / "scene.xml").read_text(encoding="utf-8"),
+        "latte_cup",
+        stationary_bodies=("cup_saucer", "main_plate"),
+    )
+    assert lift4["passed"] is True
