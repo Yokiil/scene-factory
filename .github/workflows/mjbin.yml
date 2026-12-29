@@ -1,0 +1,100 @@
+name: Native mjbin & Go SDK
+
+on:
+  push:
+    paths:
+      - "native/mjbin/**"
+      - "go/mjclient/**"
+      - "tests/test_mjbin_parity.py"
+      - ".github/workflows/mjbin.yml"
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "native/mjbin/**"
+      - "go/mjclient/**"
+      - "tests/test_mjbin_parity.py"
+      - ".github/workflows/mjbin.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mjbin-matrix:
+    name: Static mjbin + Go mjclient (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-amd64
+            bin_name: mjbin-linux-amd64
+          - os: windows-latest
+            target: windows-amd64
+            bin_name: mjbin-windows-amd64.exe
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: go/mjclient/go.mod
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Install portable CMake + Ninja
+        run: python -m pip install "cmake>=3.28" ninja
+
+      - name: Build standalone static mjbin (${{ matrix.target }})
+        run: python -B native/mjbin/build_portable.py --targets ${{ matrix.target }} --dist-dir outputs/mjbin_dist
+
+      - name: Verify static linkage on Linux (no PT_INTERP / no shared libraries)
+        if: runner.os == 'Linux'
+        run: |
+          file outputs/mjbin_dist/mjbin-linux-amd64
+          if readelf -l outputs/mjbin_dist/mjbin-linux-amd64 | grep -q "INTERP"; then
+            echo "ERROR: mjbin-linux-amd64 has dynamic PT_INTERP!"
+            exit 1
+          fi
+
+      - name: Verify isolated empty-directory execution
+        shell: bash
+        run: |
+          iso_dir="$(mktemp -d)"
+          cp "outputs/mjbin_dist/${{ matrix.bin_name }}" "$iso_dir/"
+          (
+            cd "$iso_dir"
+            "./${{ matrix.bin_name }}" doctor
+          )
+
+      - name: Run Go mjclient unit, fault-tolerance & concurrency tests
+        working-directory: go/mjclient
+        env:
+          MJBIN_PATH: ${{ github.workspace }}/outputs/mjbin_dist/${{ matrix.bin_name }}
+        run: |
+          go test -v ./...
+          go test -bench=. -benchtime=200ms -benchmem ./...
+
+      - name: Install Python MuJoCo 3.3.7 & run Python <-> C++ parity suite
+        env:
+          MJBIN_PATH: ${{ github.workspace }}/outputs/mjbin_dist/${{ matrix.bin_name }}
+        run: |
+          python -m pip install -e ".[dev,mujoco]"
+          python -B -m pytest -p no:cacheprovider -v tests/test_mjbin_parity.py
+
+      - name: Upload standalone mjbin binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.bin_name }}
+          path: outputs/mjbin_dist/${{ matrix.bin_name }}
+          if-no-files-found: error

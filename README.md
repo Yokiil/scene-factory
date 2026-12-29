@@ -307,6 +307,23 @@ scene-factory studio --host 127.0.0.1 --port 8788
 
 暴露的 **8 个标准 MCP 工具**：`search_assets`（双语检索 48 项有效资产 / 43 项高精度网格 / 9 项凹腔容器）、`import_glb_asset`（零依赖外部 `.glb` 导入注册）、`compose_assets_xml`（支持 `relation` / `surface_uv` / `settle` 增量缓存拼装 MJCF）、`spatial_check_xml`（毫秒级零渲染 SE(3)+OBB 与 S-Space 检查）、`verify_mujoco_xml`（Physics Review V2 静置审计与离屏渲染）、`randomize_mujoco_xml`（两阶段退火 Gibbs 防越界随机变体生成）、`export_scene_glb`（导出自包含米制 Y-up `.glb` 预览）与 `assemble_photo_scene`（确定性照片布局转 3D 场景打包）。
 
+### 4. 零依赖单文件 C++ `mjbin` 物理内核与 Go `mjclient` 并发池 SDK
+
+[`native/mjbin/`](native/mjbin/) 将 MuJoCo `3.3.7` 静态编译为单个可执行文件（Windows `mjbin.exe` `3.59 MiB`，仅导入系统 `KERNEL32`/UCRT；Linux `musl` 纯静态 `mjbin-linux-amd64`），拷入任意空目录即可运行 `doctor` / `verify` / `settle` / `lift-check` / `randomize` / `spatial` / `step` / `render`（零 OpenGL 纯 CPU 软光栅）与 `serve` 常驻 NDJSON 服务；[`go/mjclient/`](go/mjclient/) 为纯 Go 标准库并发连接池（Context 超时强杀防串帧、子进程崩溃透明拉起）。协议、构建与对拍说明见 [`docs/MJBIN_SPEC.md`](docs/MJBIN_SPEC.md)。
+
+| 调用方式（i9-13980HX · 150 步 `verify`） | 延迟 | 吞吐 |
+| --- | ---: | ---: |
+| Python 子进程 CLI | `703.98 ms/op` | `1.4 ops/s` |
+| `mjbin verify` 单次 CLI | `7.61 ms/op` | `131 ops/s`（`92.5x`） |
+| `mjbin serve` 单 worker（`MjModel` 缓存命中） | `1.64 ms/op` | `610 ops/s`（`430x`） |
+| Go `mjclient.Pool` 16 路并发 `Verify` / `Step`(10 步) | `0.189 ms` / `27.4 μs` | `5,290` / `36,545 ops/s` |
+
+```bash
+python -B native/mjbin/build_portable.py --targets windows-amd64,linux-amd64   # 产出至 outputs/mjbin_dist/
+MJBIN_PATH=outputs/mjbin_dist/mjbin.exe python -B -m pytest -q tests/test_mjbin_parity.py
+cd go/mjclient && go test -v ./... && go test -bench=. -benchmem ./...
+```
+
 ---
 
 ## 本地开发与验证
@@ -404,6 +421,7 @@ scene-factory/
 
 | 类别 | 文档 | 说明 |
 | --- | --- | --- |
+| **单文件 C++ 物理内核与 Go SDK** | [`docs/MJBIN_SPEC.md`](docs/MJBIN_SPEC.md) | `mjbin` CLI / `serve` NDJSON 协议、全静态跨平台构建、Python↔C++ 数值对拍与 Go 并发池实测吞吐 |
 | **架构与设计理念** | [`docs/ARCHITECTURE_V2.md`](docs/ARCHITECTURE_V2.md) | 场景与仿真执行解耦、真 Agent 防作弊轨迹设计、Cordis 可逆插件微内核与 32 模块职责 |
 | **照片转 3D 场景与路线图** | [`docs/PHOTO_WORKFLOW.md`](docs/PHOTO_WORKFLOW.md) · [`docs/IMAGE_TO_3D_ROADMAP.md`](docs/IMAGE_TO_3D_ROADMAP.md) | `assemble-photo` 识图复核、本地样片重放、`scene.glb` 交付说明及单图转 3D 迭代验收标准 |
 | **96 场景实测基线报告** | [`docs/BASELINE_EVALUATION.md`](docs/BASELINE_EVALUATION.md) | `gpt-6.2-sol` 与 `deepseek-v4.1-flash` 在 `G0 裸跑 / G1 Cordis / G2 完整闭环` 下的编译率、`t=0` 碰撞率、微漂移与 `S-Space` 景深反转分析 |
