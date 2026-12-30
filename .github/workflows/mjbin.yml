@@ -2,13 +2,13 @@ name: Native mjbin & Go SDK
 
 on:
   push:
+    branches:
+      - main
     paths:
       - "native/mjbin/**"
       - "go/mjclient/**"
       - "tests/test_mjbin_parity.py"
       - ".github/workflows/mjbin.yml"
-    tags:
-      - "v*"
   pull_request:
     paths:
       - "native/mjbin/**"
