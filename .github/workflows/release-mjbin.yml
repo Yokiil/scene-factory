@@ -93,12 +93,13 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
         run: |
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" release_assets/mjbin-linux-amd64 release_assets/mjbin-windows-amd64.exe release_assets/SHA256SUMS.txt --clobber
+          if gh release view "$TAG_NAME" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" --repo "$GH_REPO" release_assets/mjbin-linux-amd64 release_assets/mjbin-windows-amd64.exe release_assets/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG_NAME" release_assets/mjbin-linux-amd64 release_assets/mjbin-windows-amd64.exe release_assets/SHA256SUMS.txt \
+            gh release create "$TAG_NAME" --repo "$GH_REPO" release_assets/mjbin-linux-amd64 release_assets/mjbin-windows-amd64.exe release_assets/SHA256SUMS.txt \
               --title "SceneFactory $TAG_NAME — Standalone Static mjbin (MuJoCo 3.3.7)" \
               --generate-notes
           fi
